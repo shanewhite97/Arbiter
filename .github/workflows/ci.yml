@@ -17,6 +17,9 @@ jobs:
         options: --health-cmd "pg_isready -U arbiter" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # GitHub's merge ref for this repo can't be fetched; test the head commit instead.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
