@@ -1,0 +1,111 @@
+import express, { type Request, type Response, type NextFunction } from "express";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { ZodError } from "zod";
+import { type DecisionService, HttpError } from "./service.js";
+import { registerTools, SERVER_INSTRUCTIONS } from "./tools.js";
+
+interface Principal {
+  id: string;
+  kind: string;
+}
+
+type Handler = (req: Request, me: Principal) => Promise<unknown>;
+
+export function createApp(service: DecisionService): express.Express {
+  const app = express();
+  app.use(express.json({ limit: "1mb" }));
+
+  app.get("/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.get("/v1/public-key", (_req, res) => {
+    res.type("text/plain").send(service.publicKey());
+  });
+
+  const auth = async (req: Request, res: Response, next: NextFunction) => {
+    const token = req.header("authorization")?.replace(/^Bearer\s+/i, "");
+    const me = token ? await service.authenticate(token) : null;
+    if (!me) {
+      res.status(401).json({ error: "Missing or unknown token. Create one with: arbiter token add agent:<name>" });
+      return;
+    }
+    res.locals.me = me;
+    next();
+  };
+
+  const route = (handler: Handler, opts: { people?: boolean } = {}) =>
+    async (req: Request, res: Response) => {
+      const me = res.locals.me as Principal;
+      try {
+        if (opts.people && me.kind === "agent") throw new HttpError(403, "Only people can do this");
+        res.json(await handler(req, me));
+      } catch (e) {
+        sendError(res, e);
+      }
+    };
+
+  const v1 = express.Router();
+  v1.use(auth);
+  v1.post("/ask", route((req, me) => service.ask(req.body, me.id)));
+  v1.post("/answer", route((req, me) => service.answer(req.body, me.id)));
+  v1.post("/log", route((req, me) => service.logDecision(req.body, me.id)));
+  v1.post("/verify", route((req) => service.verifyReceipt(String(req.body?.receipt ?? ""))));
+  v1.get("/search", route((req) => service.search(String(req.query.q ?? ""))));
+  v1.get("/inbox", route((req) => service.inbox(req.query.owner ? String(req.query.owner) : undefined)));
+  v1.get("/stats", route(() => service.stats()));
+  v1.get("/rulings", route((req) =>
+    service.listRulings({
+      area: req.query.area ? String(req.query.area) : undefined,
+      status: req.query.status ? String(req.query.status) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+    })));
+  v1.get("/rulings/:id", route(async (req) => (await service.getRuling(String(req.params.id))) ?? Promise.reject(new HttpError(404, "Not found"))));
+  v1.post("/rulings", route((req, me) => service.addRuling(req.body, me.id), { people: true }));
+  v1.post("/rulings/:id/confirm", route((req, me) => service.confirm(String(req.params.id), me.id), { people: true }));
+  v1.post("/rulings/:id/overrule", route((req, me) => service.overrule(String(req.params.id), req.body?.answer, req.body?.why, me.id), { people: true }));
+  v1.post("/escalations/:id/dismiss", route(async (req) => { await service.dismiss(String(req.params.id)); return { ok: true }; }, { people: true }));
+  app.use("/v1", v1);
+
+  // MCP over Streamable HTTP, stateless: a fresh server per request, bound to the caller.
+  app.post("/mcp", auth, async (req, res) => {
+    const me = res.locals.me as Principal;
+    const server = new McpServer({ name: "arbiter", version: "0.1.0" }, { instructions: SERVER_INSTRUCTIONS });
+    registerTools(server, {
+      ask: (i) => service.ask(i as never, me.id),
+      answer: (i) => service.answer(i as never, me.id),
+      logDecision: (i) => service.logDecision(i as never, me.id),
+      search: (q) => service.search(q),
+      verifyReceipt: (r) => service.verifyReceipt(r),
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (e) {
+      if (!res.headersSent) sendError(res, e);
+    }
+  });
+  const notAllowed = (_req: Request, res: Response) => {
+    res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null });
+  };
+  app.get("/mcp", notAllowed);
+  app.delete("/mcp", notAllowed);
+
+  return app;
+}
+
+function sendError(res: Response, e: unknown): void {
+  if (e instanceof HttpError) {
+    res.status(e.status).json({ error: e.message });
+  } else if (e instanceof ZodError) {
+    res.status(400).json({ error: "Invalid input", issues: e.issues });
+  } else {
+    console.error(e);
+    res.status(500).json({ error: "Internal error" });
+  }
+}

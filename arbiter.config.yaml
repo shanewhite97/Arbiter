@@ -1,0 +1,51 @@
+# Arbiter settings. Every value here is a starting point to tune.
+
+service:
+  port: 7300
+  host: 127.0.0.1
+
+# minilm: local sentence embeddings (downloads ~25 MB once). hash: word overlap only, for offline tests.
+embedder: minilm
+
+# How many times worse a wrong answer is than asking a person.
+# Arbiter answers alone only when confidence > λ / (1 + λ): 1 → 50%, 4 → 80%, 20 → 95%.
+stakes:
+  low: 1         # variable names, file layout
+  medium: 4      # UI copy, colour, small balance tweaks
+  high: 20       # core mechanics, art direction
+  critical: never  # cutting a feature, spending money, publishing
+
+retrieval:
+  near: 0.7        # similarity below which a past ruling is not evidence
+  rule_match: 0.85 # similarity at which an approved rule covers a question
+
+# Questions that match no area land here.
+default_area:
+  name: general
+  owner: human:S
+  mode: advise
+  stakes: medium
+
+# Areas of the project. paths are globs relative to the game repo's root.
+# mode: enforce | advise | record | off
+areas:
+  - name: art
+    owner: human:S
+    mode: enforce
+    stakes: high
+    paths: ["art/**", "assets/**"]
+  - name: balance
+    owner: human:S
+    mode: enforce
+    stakes: medium
+    paths: ["**/balance/**", "**/*.balance.*"]
+  - name: ui
+    owner: human:S
+    mode: advise
+    stakes: medium
+    paths: ["src/ui/**"]
+  - name: code
+    owner: human:S
+    mode: advise
+    stakes: low
+    paths: ["src/**", "test/**"]
