@@ -2,11 +2,18 @@
 
 The POC proves the design on one real project: the game in `duck-idle-rpg`, built by Claude Code and Antigravity, with one decision maker.
 
+## Principles
+
+- **Arbiter is the single source of truth for decisions.** Docs, ADRs and code follow the ledger, not the other way round.
+- **Each ruling carries its full context:** the question, the options weighed and why each was or wasn't chosen, the reasoning, the constraints it rests on, who decided, and what it supersedes. This extends the `why` field into a structured decision context.
+- **ADRs are a generated view.** An ADR is exported from a cluster of related rulings when people want a readable record. It is never edited as a separate source. (This repo's own `docs/adr/0001` will be regenerated this way once export exists.)
+- **Conflicts are reconciled, never left standing.** When a doc, ADR or code contradicts an active ruling, either the artifact is fixed, or a person overturns the ruling with a reason.
+
 1. **Build the core.** The decision ledger (Postgres with pgvector, Docker Compose on WSL), and the `ask` and `answer` tools as an MCP server, with search over rulings, confidence scores, stakes thresholds, signed receipts and per-area modes.
    *Done when* Claude Code and Antigravity can both call `ask` locally, get an answer or "needs a person", and every decision shows up in the log.
-2. **Seed it from the game repo.** A discovery scan reads the game design doc and glossary, drafts founding rulings and loads glossary terms. A short questionnaire covers gaps and conflicts for the owner to confirm.
-   *Done when* the owner has approved a founding set of rulings.
-3. **Build the game with agents that must ask, adding enforcement and learning as it goes.** Start in Advise mode, then move key areas to Enforce with Claude Code hooks and a git pre-commit hook. Add the checker for silent decisions, learning from PR corrections, rule promotion, spot checks, and a dashboard of ask rate and overturn rate.
+2. **Seed it from the game repo, as the first reconciliation.** Extend rulings with the full decision context (options weighed, reasoning, constraints). A discovery scan reads the game design doc, glossary and existing ADRs, drafts founding rulings with their context, and loads glossary terms. Where sources disagree with each other, each conflict becomes an inbox item for the owner to settle. Add ADR export: generate an ADR from a cluster of rulings.
+   *Done when* the owner has approved a founding set of rulings, every conflict found has been settled, and the repo's ADRs can be regenerated from the ledger.
+3. **Build the game with agents that must ask, adding enforcement and learning as it goes.** Start in Advise mode, then move key areas to Enforce with Claude Code hooks and a git pre-commit hook. Add the checker for silent decisions, learning from PR corrections, rule promotion, spot checks, and a dashboard of ask rate and overturn rate. Add an ongoing drift check across docs and code: each contradiction of an active ruling becomes an inbox item (fix the artifact, or a person overturns the ruling with a reason), and in Enforce areas a new contradiction blocks the commit or PR.
    *Done when* there are about 150 rulings to check against the kill criteria.
 4. **Judge the POC and write the production plan.** Compare the results with the metrics, then plan the product: hosting in a customer's cloud, a small-team pilot, and capture from Slack, Teams and meetings.
 
