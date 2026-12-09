@@ -16,31 +16,145 @@ This repository holds the proof of concept. See [docs/plan.md](docs/plan.md) for
 
 Model answers don't become precedent until a person confirms them, and choices an agent logs without asking stay proposals. Rulings are never overwritten: overruling supersedes and keeps the history.
 
-## Run it (WSL)
+## Run it (WSL), from scratch
 
-You need Docker (Docker Desktop with WSL integration, or Docker Engine in WSL) and Node 22.
+These steps start from a Windows PC with nothing installed. Skip any step you've already done. Every command after step 1 runs in the Ubuntu (WSL) terminal.
+
+### 1. Install WSL with Ubuntu
+
+In **PowerShell as Administrator** on Windows:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Restart Windows if asked. Open **Ubuntu** from the Start menu and create your Linux username and password when prompted.
+
+Check that systemd is on (Docker needs it):
 
 ```bash
-git clone https://github.com/shanewhite97/arbiter && cd arbiter
+systemctl is-system-running
+```
+
+If that prints `offline` or an error, turn systemd on. Then run `wsl --shutdown` in PowerShell and reopen Ubuntu:
+
+```bash
+printf '[boot]\nsystemd=true\n' | sudo tee /etc/wsl.conf
+```
+
+### 2. Install the basic tools
+
+```bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y git curl wget ca-certificates openssl
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+### 3. Install Docker Engine
+
+These commands follow [Docker's Ubuntu instructions](https://docs.docker.com/engine/install/ubuntu/):
+
+```bash
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+sudo tee /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker $USER
+```
+
+Close and reopen the Ubuntu terminal so the `docker` group applies, then check that Docker works:
+
+```bash
+docker run --rm hello-world
+```
+
+If you already use Docker Desktop on Windows, skip this step. Instead, turn on **Settings → Resources → WSL integration** for Ubuntu.
+
+### 4. Install Node.js 22
+
+Node is needed for development and for the stdio bridge that Antigravity uses. These commands install it system-wide, so agents that launch `node` can find it:
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+node --version   # v22.x
+```
+
+### 5. Sign in to GitHub and get the code
+
+The repository is private, so install the [GitHub CLI](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) and sign in:
+
+```bash
+sudo mkdir -p -m 755 /etc/apt/keyrings
+wget -nv -O- https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+sudo apt update && sudo apt install -y gh
+gh auth login    # choose GitHub.com, HTTPS, then "Login with a web browser"
+gh auth setup-git
+```
+
+Clone into your Linux home folder rather than under `/mnt/c`, which is much slower:
+
+```bash
+cd ~
+git clone https://github.com/shanewhite97/arbiter
+cd arbiter
+```
+
+### 6. Configure
+
+Create `.env` with a random database password. It is gitignored and never committed:
+
+```bash
 PW=$(openssl rand -hex 24) && sed "s/change-me/$PW/g" .env.example > .env
-# Edit arbiter.config.yaml: set your owner name and the areas of the game repo.
+```
+
+Open `arbiter.config.yaml` and set your owner name (`human:<you>`) and the areas. The current areas are placeholders.
+
+### 7. Start Arbiter
+
+```bash
 docker compose up -d --build
+curl http://127.0.0.1:7300/health    # {"ok":true}
+```
+
+The first `ask` downloads the embedding model, which is about 25 MB. The service listens only on `127.0.0.1`, so nothing outside your PC can reach it.
+
+### 8. Create tokens and connect your agents
+
+```bash
 docker compose exec arbiter node dist/cli.js token add agent:claude-code
 docker compose exec arbiter node dist/cli.js token add agent:antigravity
 ```
 
-The service listens on `http://127.0.0.1:7300`, with MCP at `/mcp`. Then connect your agents: see [docs/agent-setup.md](docs/agent-setup.md).
-
-`.env` holds the database password and is never committed.
-
-To run without Docker for the app itself, start only the database and use npm (the CLI reads `DATABASE_URL` from `.env`):
+Each token is shown only once, so copy it somewhere safe. To use the stdio bridge, also build the CLI outside Docker:
 
 ```bash
-docker compose up -d db
-npm install
-npm run arbiter -- migrate
-npm run dev
+npm install && npm run build
 ```
+
+Then follow [docs/agent-setup.md](docs/agent-setup.md) to connect Claude Code and Antigravity.
+
+### Day to day
+
+```bash
+docker compose up -d             # start
+docker compose logs -f arbiter   # watch the logs
+docker compose down              # stop; your rulings stay in the pgdata volume
+```
+
+To run the app with npm instead of in Docker, start only the database with `docker compose up -d db`. Then run `npm run arbiter -- migrate` and `npm run dev`. The CLI reads `DATABASE_URL` from `.env`.
 
 ## Your console
 
