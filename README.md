@@ -104,10 +104,10 @@ gh auth login    # choose GitHub.com, HTTPS, then "Login with a web browser"
 gh auth setup-git
 ```
 
-Clone into your Linux home folder rather than under `/mnt/c`, which is much slower:
+Clone into `~/github` in your Linux home folder rather than under `/mnt/c`, which is much slower:
 
 ```bash
-cd ~
+mkdir -p ~/github && cd ~/github
 git clone https://github.com/shanewhite97/arbiter
 cd arbiter
 ```
