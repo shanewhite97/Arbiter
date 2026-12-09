@@ -4,7 +4,9 @@ import { HashEmbedder } from "../src/embed.js";
 import { Ed25519Signer } from "../src/receipts.js";
 import { DecisionService } from "../src/service.js";
 
-export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? "postgres://arbiter:arbiter@localhost:5432/arbiter_test";
+const url = process.env.TEST_DATABASE_URL;
+if (!url) throw new Error("Set TEST_DATABASE_URL to an empty Postgres database with pgvector. Tests wipe it.");
+export const TEST_DATABASE_URL: string = url;
 
 export const testConfig: Config = parseConfig({
   embedder: "hash",

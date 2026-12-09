@@ -22,6 +22,7 @@ You need Docker (Docker Desktop with WSL integration, or Docker Engine in WSL) a
 
 ```bash
 git clone https://github.com/shanewhite97/arbiter && cd arbiter
+PW=$(openssl rand -hex 24) && sed "s/change-me/$PW/g" .env.example > .env
 # Edit arbiter.config.yaml: set your owner name and the areas of the game repo.
 docker compose up -d --build
 docker compose exec arbiter node dist/cli.js token add agent:claude-code
@@ -30,7 +31,9 @@ docker compose exec arbiter node dist/cli.js token add agent:antigravity
 
 The service listens on `http://127.0.0.1:7300`, with MCP at `/mcp`. Then connect your agents: see [docs/agent-setup.md](docs/agent-setup.md).
 
-To run without Docker for the app itself, start only the database and use npm:
+`.env` holds the database password and is never committed.
+
+To run without Docker for the app itself, start only the database and use npm (the CLI reads `DATABASE_URL` from `.env`):
 
 ```bash
 docker compose up -d db
@@ -59,8 +62,8 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 ## Develop
 
 ```bash
-npm test          # needs Postgres with pgvector; set TEST_DATABASE_URL (default postgres://arbiter:arbiter@localhost:5432/arbiter_test)
+npm test          # needs TEST_DATABASE_URL: an empty Postgres database with pgvector, which the tests wipe
 npm run typecheck
 ```
 
-`docker compose up -d db` then `docker compose exec db createdb -U arbiter arbiter_test` gives you a test database.
+`docker compose exec db createdb -U arbiter arbiter_test` gives you a test database. Then `export TEST_DATABASE_URL=postgres://arbiter:<your password>@localhost:5432/arbiter_test`.

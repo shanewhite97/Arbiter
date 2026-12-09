@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { Command } from "commander";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -9,6 +10,9 @@ import { Ed25519Signer } from "./receipts.js";
 import { DecisionService } from "./service.js";
 import { createApp } from "./http.js";
 import { registerTools, SERVER_INSTRUCTIONS } from "./tools.js";
+
+// Load .env when present, so local runs pick up DATABASE_URL without exporting it.
+if (existsSync(".env")) process.loadEnvFile(".env");
 
 const program = new Command();
 program.name("arbiter").description("Learns a team's decisions and answers agents' questions from past rulings.");

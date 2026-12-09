@@ -6,12 +6,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # Throwaway database inside the CI job, unreachable from outside it.
+      TEST_DATABASE_URL: postgres://arbiter:ci-only@localhost:5432/arbiter_test
     services:
       postgres:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: arbiter
-          POSTGRES_PASSWORD: arbiter
+          POSTGRES_PASSWORD: ci-only
           POSTGRES_DB: arbiter_test
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U arbiter" --health-interval 2s --health-retries 30

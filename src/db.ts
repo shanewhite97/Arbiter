@@ -5,9 +5,8 @@ import { dirname, join } from "node:path";
 
 export type Db = pg.Pool;
 
-export const DEFAULT_DATABASE_URL = "postgres://arbiter:arbiter@localhost:5432/arbiter";
-
-export function connect(url = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL): Db {
+export function connect(url = process.env.DATABASE_URL): Db {
+  if (!url) throw new Error("Set DATABASE_URL, for example in .env (see .env.example).");
   return new pg.Pool({ connectionString: url, max: 10 });
 }
 

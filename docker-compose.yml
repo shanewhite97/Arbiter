@@ -1,10 +1,11 @@
 # Runs Postgres with pgvector and the Arbiter service on localhost only.
+# Secrets come from .env (copy .env.example and fill it in); it is never committed.
 services:
   db:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: arbiter
-      POSTGRES_PASSWORD: arbiter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: arbiter
     ports:
       - "127.0.0.1:5432:5432"
@@ -21,7 +22,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://arbiter:arbiter@db:5432/arbiter
+      DATABASE_URL: postgres://arbiter:${POSTGRES_PASSWORD}@db:5432/arbiter
       ARBITER_HOST: 0.0.0.0
       ARBITER_CONFIG: /config/arbiter.config.yaml
       ARBITER_KEY_FILE: /data/receipt-key.pem
