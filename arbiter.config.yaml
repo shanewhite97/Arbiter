@@ -27,6 +27,7 @@ default_area:
   stakes: medium
 
 # Areas of the project. paths are globs relative to the game repo's root.
+# These are placeholders until step 2's discovery scan drafts the game's real areas.
 # mode: enforce | advise | record | off
 areas:
   - name: art
