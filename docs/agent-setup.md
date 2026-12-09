@@ -7,7 +7,7 @@ Each agent gets its own token, so the log shows who asked. Create one with `arbi
 Arbiter speaks MCP over HTTP. Run this **in the game repo's folder**, not in the Arbiter repo:
 
 ```bash
-cd ~/duck-idle-rpg
+cd ~/github/duck-idle-rpg
 claude mcp add --transport http --scope local arbiter http://127.0.0.1:7300/mcp \
   --header "Authorization: Bearer <claude-code token>"
 ```
@@ -38,7 +38,7 @@ Some agents can't connect to a URL; they start an MCP server as a program and ta
 ```json
 {
   "command": "node",
-  "args": ["/home/<you>/arbiter/dist/cli.js", "mcp-stdio"],
+  "args": ["/home/<you>/github/arbiter/dist/cli.js", "mcp-stdio"],
   "env": { "ARBITER_TOKEN": "<token>", "ARBITER_URL": "http://127.0.0.1:7300" }
 }
 ```
