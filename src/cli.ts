@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -12,6 +14,11 @@ import { createApp } from "./http.js";
 import { registerTools, SERVER_INSTRUCTIONS } from "./tools.js";
 import { DISCOVERY_PROMPT } from "./discovery.js";
 import { review } from "./review.js";
+import {
+  DEFAULT_TOKEN_FILE, DEFAULT_URL, bypassReason, check, claudeHookBypass, claudeHookOutput, claudeHookUnreachable, commits, filesFromToolCall,
+  readToken, receiptsFromMessage, relativePaths, repoRoot, stagedFiles,
+} from "./enforce.js";
+import { installHooks } from "./install.js";
 
 async function readInput(file?: string): Promise<string> {
   if (file && file !== "-") return readFileSync(file, "utf8");
@@ -303,6 +310,126 @@ program
       listOpenQuestions: () => call("GET", "/v1/open-questions"),
     });
     await server.connect(new StdioServerTransport());
+  });
+
+// --- enforcement: these run in the governed repo and talk to a running service ---
+
+const urlOption = ["--url <url>", "service URL", process.env.ARBITER_URL ?? DEFAULT_URL] as const;
+const tokenOption = ["--token-file <file>", "file holding the agent's token (ARBITER_TOKEN wins)", DEFAULT_TOKEN_FILE] as const;
+
+const hook = program.command("hook").description("Hooks that check changes against Arbiter (installed by `hooks install`)");
+hook
+  .command("claude-code")
+  .description("Claude Code PreToolUse hook: blocks edits to Enforce areas until the agent has asked, and commands that skip the checks. Reads the hook input on stdin.")
+  .option(...urlOption)
+  .option(...tokenOption)
+  .action(async (o: { url: string; tokenFile: string }) => {
+    const input = JSON.parse((await readInput()) || "{}") as { tool_name?: string; tool_input?: Record<string, unknown>; cwd?: string };
+    const project = process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd();
+    let root = project;
+    try {
+      root = repoRoot(project);
+    } catch {
+      // not a git repo: use the project folder
+    }
+    const bypass = bypassReason(input.tool_name ?? "", input.tool_input, root);
+    if (bypass) {
+      console.log(JSON.stringify(claudeHookBypass(bypass)));
+      return;
+    }
+    const files = filesFromToolCall(input.tool_name ?? "", input.tool_input);
+    if (!files.length) return;
+    const paths = relativePaths(root, files);
+    if (!paths.length) return;
+    let out: object | null;
+    try {
+      out = claudeHookOutput(await check(o.url, readToken(o.tokenFile), paths));
+    } catch (e) {
+      out = claudeHookUnreachable(o.url, e);
+    }
+    if (out) console.log(JSON.stringify(out));
+  });
+hook
+  .command("commit-msg <message_file>")
+  .description("git commit-msg hook: a commit that changes an Enforce area needs an Arbiter-Receipt trailer for that area")
+  .option(...urlOption)
+  .option(...tokenOption)
+  .action(async (file: string, o: { url: string; tokenFile: string }) => {
+    const paths = stagedFiles(process.cwd());
+    if (!paths.length) return;
+    const message = readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#")).join("\n");
+    let result;
+    try {
+      result = await check(o.url, readToken(o.tokenFile), paths, receiptsFromMessage(message));
+    } catch (e) {
+      console.error(`Arbiter: can't check this commit (${(e as Error).message}).`);
+      console.error("Start Arbiter with `docker compose up -d`, or skip the check once with git commit --no-verify.");
+      process.exit(1);
+    }
+    for (const bad of result.invalid_receipts) console.error(`Arbiter: ignored ${bad.receipt}: ${bad.reason}`);
+    if (result.verdict === "allow") return;
+    console.error(result.message);
+    if (result.verdict === "block") {
+      console.error("To commit anyway (for example a person's own change), use git commit --no-verify. `arbiter check-receipts` will list it.");
+      process.exit(1);
+    }
+  });
+
+program
+  .command("check-receipts [range]")
+  .description("List commits that changed Enforce or Advise areas without a receipt: silent decisions. Run it in the governed repo.")
+  .option("--max <n>", "without a range, how many recent commits to check", "50")
+  .option("--json", "print the full result as JSON")
+  .option(...urlOption)
+  .option(...tokenOption)
+  .action(async (range: string | undefined, o: { max: string; json?: boolean; url: string; tokenFile: string }) => {
+    const token = readToken(o.tokenFile);
+    const list = commits(process.cwd(), range, Number(o.max));
+    const results = [];
+    for (const c of list) {
+      if (!c.files.length) continue;
+      const r = await check(o.url, token, c.files, c.receipts);
+      results.push({ sha: c.sha, subject: c.subject, verdict: r.verdict, areas: r.areas.filter((a) => a.verdict !== "allow"), invalid_receipts: r.invalid_receipts });
+    }
+    const silent = results.filter((r) => r.verdict !== "allow");
+    if (o.json) {
+      console.log(JSON.stringify({ checked: results.length, silent }, null, 2));
+    } else {
+      for (const r of silent) {
+        console.log(`${r.verdict === "block" ? "SILENT" : "note  "} ${r.sha.slice(0, 12)} ${r.subject}`);
+        for (const a of r.areas) console.log(`         ${a.area} (${a.mode}): ${a.paths.join(", ")}`);
+        for (const b of r.invalid_receipts) console.log(`         bad receipt ${b.receipt}: ${b.reason}`);
+      }
+      const blocked = silent.filter((r) => r.verdict === "block").length;
+      console.log(`Checked ${results.length} commit(s): ${blocked} silent decision(s) in Enforce areas, ${silent.length - blocked} in Advise areas.`);
+    }
+    if (silent.some((r) => r.verdict === "block")) process.exitCode = 1;
+  });
+
+const hooks = program.command("hooks").description("Set up enforcement in a governed repo");
+hooks
+  .command("install")
+  .description("Install the git commit-msg hook and the Claude Code hook in a repo. Run it from the Arbiter repo after npm run build.")
+  .requiredOption("--repo <path>", "the governed repo, for example ~/github/duck-idle-rpg")
+  .option(...urlOption)
+  .option(...tokenOption)
+  .option("--force", "replace an existing commit-msg hook that isn't Arbiter's")
+  .action((o: { repo: string; url: string; tokenFile: string; force?: boolean }) => {
+    const here = fileURLToPath(import.meta.url);
+    const cli = here.endsWith(".ts") ? resolve(dirname(here), "..", "dist", "cli.js") : here;
+    if (!existsSync(cli)) throw new Error(`Build the CLI first (npm run build): ${cli} is missing.`);
+    const tokenFile = resolve(o.tokenFile);
+    for (const line of installHooks({ repo: resolve(o.repo), cli, url: o.url, tokenFile, force: o.force })) console.log(line);
+    if (!existsSync(tokenFile)) {
+      const t = process.env.ARBITER_TOKEN?.trim();
+      if (t) {
+        mkdirSync(dirname(tokenFile), { recursive: true, mode: 0o700 });
+        writeFileSync(tokenFile, `${t}\n`, { mode: 0o600 });
+        console.log(`Saved ARBITER_TOKEN to ${tokenFile} (readable by you only).`);
+      } else {
+        console.log(`Next: put Claude Code's agent token in ${tokenFile}, or rerun with ARBITER_TOKEN set.`);
+      }
+    }
   });
 
 program.parseAsync().catch((e) => {

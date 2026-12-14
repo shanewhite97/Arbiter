@@ -148,6 +148,35 @@ export const resolveInput = z.object({
 });
 export type ResolveInput = z.input<typeof resolveInput>;
 
+export const checkInput = z.object({
+  paths: z.array(z.string().min(1)).min(1).max(1000)
+    .describe("Files the change touches, relative to the governed repo's root."),
+  receipts: z.array(z.string().min(1)).optional()
+    .describe("Proof that the agent asked: receipts or ask ids, for example from a commit's Arbiter-Receipt trailers. Without them, the caller's recent asks count."),
+});
+export type CheckInput = z.input<typeof checkInput>;
+
+export type Verdict = "allow" | "warn" | "block";
+
+export interface AreaCheck {
+  area: string;
+  mode: Mode;
+  paths: string[];
+  verdict: Verdict;
+  /** Asks that cover this area: answered, ruled by a person, or (in Advise) logged. */
+  covered_by: string[];
+  /** Escalations in this area still waiting for a person. */
+  waiting_on: string[];
+  reason: string;
+}
+
+export interface CheckResult {
+  verdict: Verdict;
+  areas: AreaCheck[];
+  invalid_receipts: { receipt: string; reason: string }[];
+  message: string;
+}
+
 export interface Conflict {
   id: string;
   ruling_id: string;
@@ -919,6 +948,79 @@ export class DecisionService {
     await this.db.query(`INSERT INTO links (from_id, rel, to_id) VALUES ($1, 'supersedes', $2) ON CONFLICT DO NOTHING`, [replacedBy, id]);
   }
 
+  // --- enforcement -----------------------------------------------------------
+
+  /**
+   * Decides whether a change may go ahead. Paths are grouped by area. Record and
+   * Off areas always pass. An Enforce area needs an ask in that area that was
+   * answered, or that a person has since ruled on; a logged decision doesn't
+   * count, because it means the agent didn't ask. An Advise area only warns.
+   *
+   * With receipts (a commit), only those asks count. Without them (an agent
+   * about to edit), the caller's own asks from the last window count.
+   */
+  async checkChange(raw: CheckInput, by: string): Promise<CheckResult> {
+    const input = checkInput.parse(raw);
+    type AskRow = { id: string; area: string; result: string; escalation_id: string | null; esc_status: string | null };
+    const invalid: { receipt: string; reason: string }[] = [];
+    let asks: AskRow[];
+    const select = `SELECT a.id, a.area, a.result, a.escalation_id, e.status AS esc_status
+       FROM asks a LEFT JOIN escalations e ON e.id = a.escalation_id`;
+    if (input.receipts) {
+      const ids: string[] = [];
+      for (const r of input.receipts) {
+        if (r.startsWith("rcpt.")) {
+          const v = await this.verifyReceipt(r);
+          if (v.valid) ids.push(v.payload!.ask);
+          else invalid.push({ receipt: shorten(r), reason: v.reason ?? "invalid" });
+        } else {
+          ids.push(r);
+        }
+      }
+      asks = ids.length ? (await this.db.query<AskRow>(`${select} WHERE a.id = ANY($1)`, [ids])).rows : [];
+      for (const id of ids) {
+        if (!asks.some((a) => a.id === id)) invalid.push({ receipt: shorten(id), reason: "ask not in the service log" });
+      }
+    } else {
+      asks = (await this.db.query<AskRow>(
+        `${select} WHERE a.asked_by = $1 AND a.created_at > now() - make_interval(mins => $2) ORDER BY a.created_at`,
+        [by, this.config.enforcement.window_minutes],
+      )).rows;
+    }
+
+    const groups = new Map<string, { area: ReturnType<typeof resolveArea>; paths: string[] }>();
+    for (const p of input.paths) {
+      const area = resolveArea(this.config, undefined, [p]);
+      const g = groups.get(area.name) ?? { area, paths: [] };
+      g.paths.push(p);
+      groups.set(area.name, g);
+    }
+
+    const areas: AreaCheck[] = [];
+    for (const { area, paths } of groups.values()) {
+      const here = asks.filter((a) => a.area === area.name);
+      const covered = here.filter((a) =>
+        a.result === "answered" ||
+        (a.result === "needs_person" && a.esc_status === "answered") ||
+        (area.mode === "advise" && a.result === "logged"));
+      const waiting = here.filter((a) => a.result === "needs_person" && a.esc_status === "open").map((a) => a.escalation_id!);
+      let verdict: Verdict = "allow";
+      let reason = covered.length ? `Covered by ${covered.map((a) => a.id).join(", ")}.` : "";
+      if (area.mode === "record" || area.mode === "off") {
+        reason = `The ${area.name} area is in ${area.mode} mode, so nothing is checked.`;
+      } else if (!covered.length) {
+        verdict = area.mode === "enforce" ? "block" : "warn";
+        reason = waiting.length
+          ? `Waiting on a person for ${waiting.join(", ")}. Ask them in the chat and record their answer with the answer tool.`
+          : `No ask in the ${area.name} area${input.receipts ? " among the receipts given" : ` in the last ${this.config.enforcement.window_minutes} minutes`}.`;
+      }
+      areas.push({ area: area.name, mode: area.mode, paths, verdict, covered_by: covered.map((a) => a.id), waiting_on: waiting, reason });
+    }
+
+    const verdict: Verdict = areas.some((a) => a.verdict === "block") ? "block" : areas.some((a) => a.verdict === "warn") ? "warn" : "allow";
+    return { verdict, areas, invalid_receipts: invalid, message: checkMessage(areas, Boolean(input.receipts)) };
+  }
+
   // --- inbox and receipts --------------------------------------------------
 
   async inbox(owner?: string): Promise<unknown[]> {
@@ -1034,4 +1136,25 @@ export class DecisionService {
     if (kind === "open") return `O-${n.padStart(3, "0")}`;
     return `D-${n.padStart(4, "0")}`;
   }
+}
+
+function shorten(s: string): string {
+  return s.length > 40 ? `${s.slice(0, 37)}...` : s;
+}
+
+/** The text an agent or a person sees when a check doesn't pass. */
+function checkMessage(areas: AreaCheck[], commit: boolean): string {
+  const lines: string[] = [];
+  for (const a of areas.filter((x) => x.verdict !== "allow")) {
+    const files = a.paths.length > 3 ? `${a.paths.slice(0, 3).join(", ")} and ${a.paths.length - 3} more` : a.paths.join(", ");
+    const how = commit
+      ? `Add an "Arbiter-Receipt: <receipt>" trailer to the commit message for an ask in the ${a.area} area.`
+      : `Before changing ${a.paths.length > 1 ? "them" : "it"}, call the Arbiter ask tool about the choice this change makes, with area "${a.area}" or these file paths.`;
+    lines.push(
+      a.verdict === "block"
+        ? `Blocked: ${files} ${a.paths.length > 1 ? "are" : "is"} in the ${a.area} area, which is in Enforce mode. ${a.reason} ${a.waiting_on.length ? "" : how}`.trim()
+        : `Note: ${files} ${a.paths.length > 1 ? "are" : "is"} in the ${a.area} area (Advise mode). ${a.reason} Consider asking Arbiter, or log the decision with log_decision.`,
+    );
+  }
+  return lines.join("\n");
 }

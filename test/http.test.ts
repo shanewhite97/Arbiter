@@ -53,6 +53,14 @@ describe("HTTP API", () => {
   });
 });
 
+describe("enforcement over HTTP", () => {
+  it("lets agents check a change", async () => {
+    const res = await post("/v1/check", agentToken, { paths: ["src/ui/menu.ts", "lab/x.ts"] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ verdict: "block", areas: [{ area: "ui", verdict: "block" }, { area: "lab", verdict: "allow" }] });
+  });
+});
+
 describe("reconciliation over HTTP", () => {
   it("lets agents propose and report conflicts, but only people settle them", async () => {
     const proposed = await post("/v1/proposals", agentToken, {

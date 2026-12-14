@@ -30,6 +30,7 @@ Before you make a choice a person might care about (naming, structure, UI, copy,
 If ask returns status "answered", follow the answer and keep the receipt.
 If it returns "needs_person", stop, ask the person in the chat, then record their answer and reason with answer.
 If you made a choice without asking, call log_decision so it can be reviewed.
+When you commit, add one "Arbiter-Receipt: <receipt>" trailer per receipt that covers the change. In Enforce areas, edits and commits are blocked until you have asked.
 When you hand in work, list the receipts you were given.
 When you record an answer or a decision, fill its context: the options weighed and why, the constraints, the consequences.`;
 

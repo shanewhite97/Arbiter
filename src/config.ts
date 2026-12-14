@@ -49,6 +49,13 @@ const configSchema = z.object({
       limit: z.number().int().positive().default(8),
     })
     .prefault({}),
+  enforcement: z
+    .object({
+      // How long an ask counts as "the agent asked" when the Claude Code hook
+      // decides whether to let an edit through.
+      window_minutes: z.number().int().positive().default(120),
+    })
+    .prefault({}),
   default_area: areaSchema.prefault({ name: "general", owner: "human:owner" }),
   areas: z.array(areaSchema).default([]),
 });
