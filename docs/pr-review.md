@@ -52,7 +52,7 @@ Create it under **Settings → Developer settings → GitHub Apps**, with the we
 
 ### 2. The config
 
-Add this to `arbiter.config.yaml`, with your App ID, repo and GitHub username:
+Add this to your settings file (`~/.config/arbiter/arbiter.config.yaml`; see the README), with your App ID, repo and GitHub username:
 
 ```yaml
 review:

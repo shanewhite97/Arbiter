@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadConfig, type Config } from "./config.js";
+import { configPath, configPaths, loadConfig, type Config } from "./config.js";
 import { connect, migrate, type Db } from "./db.js";
 import { makeEmbedder } from "./embed.js";
 import { Ed25519Signer } from "./receipts.js";
@@ -100,6 +100,8 @@ program
     const app = createApp(service);
     app.listen(config.service.port, config.service.host, () => {
       console.log(`Arbiter listening on http://${config.service.host}:${config.service.port} (MCP at /mcp, embedder: ${config.embedder})`);
+      const path = configPath();
+      console.log(path ? `Settings from ${path}` : `No settings file found (looked in ${configPaths().join(", ")}); using defaults.`);
     });
     if (config.review.app_id && config.review.repos.length) {
       const gate = makeGate(db, service, config);

@@ -120,7 +120,13 @@ Create `.env` with a random database password. It is gitignored and never commit
 PW=$(openssl rand -hex 24) && sed "s/change-me/$PW/g" .env.example > .env
 ```
 
-Open `arbiter.config.yaml` and set your owner name (`human:<you>`) and the areas. The current areas are placeholders.
+Copy the template to your own settings file, outside the repo, so a `git pull` never overwrites it:
+
+```bash
+mkdir -p ~/.config/arbiter && cp arbiter.config.yaml ~/.config/arbiter/arbiter.config.yaml
+```
+
+Then edit `~/.config/arbiter/arbiter.config.yaml`: set your owner name (`human:<you>`) and the areas. Arbiter reads that file first, and falls back to the repo's `arbiter.config.yaml` only if it doesn't exist. `serve` prints which file it used.
 
 Create the folder for Arbiter's local secrets (the hook token and, later, the GitHub App key), readable by you only:
 
