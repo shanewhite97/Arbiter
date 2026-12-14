@@ -44,10 +44,14 @@ export const decisionContext = z
   .describe("The full context of the decision, so later readers and models can reason from it.");
 export type DecisionContext = z.infer<typeof decisionContext>;
 
+/** Text a person wrote: it must contain a letter or digit, so "", "   " and "..." are refused. */
+const said = (min: number) =>
+  z.string().min(min).refine((s) => /[\p{L}\p{N}]/u.test(s), { message: "Write it in words: this can't be empty or only punctuation, such as \"...\"" });
+
 export const answerInput = z.object({
   escalation_id: z.string().describe("The escalation_id that ask returned."),
-  answer: z.string().min(1).describe("The person's answer, in their words or as the chosen option."),
-  why: z.string().min(3).describe("The person's reason. Ask them for it: it is what lets Arbiter answer similar questions later."),
+  answer: said(1).describe("The person's answer, in their words or as the chosen option."),
+  why: said(3).describe("The person's reason. Ask them for it: it is what lets Arbiter answer similar questions later."),
   scope: z.array(z.string()).default([]).describe("Optional tags, such as ui or typography."),
   reversible: z.boolean().default(true),
   source: z.string().optional().describe("Link to where the answer was given, if any."),
@@ -66,8 +70,8 @@ export type EscalationStatus =
 
 export const logInput = z.object({
   question: z.string().min(3).describe("The choice you made without asking, as a question."),
-  choice: z.string().min(1).describe("What you chose."),
-  why: z.string().min(3).describe("Why you chose it."),
+  choice: said(1).describe("What you chose."),
+  why: said(3).describe("Why you chose it."),
   options: z.array(z.string()).default([]),
   area: z.string().optional(),
   paths: z.array(z.string()).default([]),
@@ -77,8 +81,8 @@ export type LogInput = z.input<typeof logInput>;
 
 export const ruleInput = z.object({
   question: z.string().min(3),
-  answer: z.string().min(1),
-  why: z.string().min(3),
+  answer: said(1),
+  why: said(3),
   kind: z.enum(["precedent", "rule"]).default("precedent"),
   options: z.array(z.string()).default([]),
   area: z.string().optional(),
@@ -98,8 +102,8 @@ export type RuleInput = z.input<typeof ruleInput>;
 export const proposalInput = z.object({
   title: z.string().min(3).describe("A short name for the decision."),
   question: z.string().min(3).describe("The question this decision answers, phrased as an agent would ask it."),
-  answer: z.string().min(1).describe("What was decided, as stated in the source."),
-  why: z.string().min(3).describe("The reason, from the source. If the source gives none, say so."),
+  answer: said(1).describe("What was decided, as stated in the source."),
+  why: said(3).describe("The reason, from the source. If the source gives none, say so."),
   options: z.array(z.string()).default([]),
   area: z.string().optional(),
   scope: z.array(z.string()).default([]).describe("Topic tags, such as currency or combat. Related decisions should share a tag: ADRs are generated per tag."),
@@ -853,6 +857,8 @@ export class DecisionService {
   async editProposal(id: string, changes: { answer?: string; why?: string; title?: string; question?: string; scope?: string[] }): Promise<Ruling> {
     const old = await this.getRuling(id);
     if (!old || old.status !== "proposed") throw new HttpError(404, `No proposed ruling ${id}`);
+    said(1).parse(changes.answer ?? old.answer);
+    said(3).parse(changes.why ?? old.why);
     const question = changes.question ?? old.question;
     const embedding = changes.question ? toPgVector(await this.embedder.embed(question)) : null;
     await this.db.query(
