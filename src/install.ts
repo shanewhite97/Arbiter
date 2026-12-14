@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, appendFi
 import { dirname, join } from "node:path";
 
 export const HOOK_MARKER = "hook claude-code";
-const TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit";
+const TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 
 export interface InstallOptions {
   repo: string;

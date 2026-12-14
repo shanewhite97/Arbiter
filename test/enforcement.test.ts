@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import type { Db } from "../src/db.js";
 import type { DecisionService, NeedsPerson, Answered } from "../src/service.js";
-import { claudeHookOutput, commits, filesFromToolCall, receiptsFromMessage, relativePaths } from "../src/enforce.js";
+import { bypassReason, claudeHookOutput, commits, filesFromToolCall, receiptsFromMessage, relativePaths } from "../src/enforce.js";
 import { installHooks, mergeClaudeSettings, HOOK_MARKER } from "../src/install.js";
 import { freshService } from "./helpers.js";
 
@@ -114,6 +114,21 @@ describe("hook helpers", () => {
     expect(relativePaths("/r", ["/r/src/ui/a.ts", "/elsewhere/x.ts", "art/b.png"])).toEqual(["src/ui/a.ts", "art/b.png"]);
   });
 
+  it("stops agents skipping or changing the checks", () => {
+    const bash = (command: string) => bypassReason("Bash", { command }, "/r");
+    expect(bash("git commit --no-verify -m x")).toMatch(/--no-verify/);
+    expect(bash("git commit -nm x")).toMatch(/-n/);
+    expect(bash("git -c core.hooksPath=/dev/null commit -m x")).toMatch(/hooksPath/);
+    expect(bash("rm .git/hooks/commit-msg")).toMatch(/git hooks/);
+    expect(bash("echo {} > .claude/settings.local.json")).toMatch(/Claude Code settings/);
+    expect(bash("git commit -m 'Add -n flag docs' --amend")).toBeNull();
+    expect(bash("git commit -am 'Fix menu'")).toBeNull();
+    expect(bash("npm test")).toBeNull();
+    expect(bypassReason("Write", { file_path: "/r/.git/hooks/commit-msg" }, "/r")).toMatch(/enforced/);
+    expect(bypassReason("Edit", { file_path: "/r/.claude/settings.local.json" }, "/r")).toMatch(/enforced/);
+    expect(bypassReason("Edit", { file_path: "/r/src/ui/a.ts" }, "/r")).toBeNull();
+  });
+
   it("denies on block, adds context on warn and stays quiet on allow", () => {
     const base = { areas: [], invalid_receipts: [], message: "m" };
     expect(claudeHookOutput({ ...base, verdict: "block" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
@@ -133,7 +148,7 @@ describe("hook helpers", () => {
     expect(twice.model).toBe("opus");
     expect(twice.hooks!.PreToolUse).toEqual([
       { matcher: "Bash", hooks: [{ type: "command", command: "lint.sh" }] },
-      { matcher: "Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: `node cli.js ${HOOK_MARKER} --url b` }] },
+      { matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash", hooks: [{ type: "command", command: `node cli.js ${HOOK_MARKER} --url b` }] },
     ]);
   });
 });

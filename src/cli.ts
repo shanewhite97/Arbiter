@@ -15,7 +15,7 @@ import { registerTools, SERVER_INSTRUCTIONS } from "./tools.js";
 import { DISCOVERY_PROMPT } from "./discovery.js";
 import { review } from "./review.js";
 import {
-  DEFAULT_TOKEN_FILE, DEFAULT_URL, check, claudeHookOutput, claudeHookUnreachable, commits, filesFromToolCall,
+  DEFAULT_TOKEN_FILE, DEFAULT_URL, bypassReason, check, claudeHookBypass, claudeHookOutput, claudeHookUnreachable, commits, filesFromToolCall,
   readToken, receiptsFromMessage, relativePaths, repoRoot, stagedFiles,
 } from "./enforce.js";
 import { installHooks } from "./install.js";
@@ -320,13 +320,11 @@ const tokenOption = ["--token-file <file>", "file holding the agent's token (ARB
 const hook = program.command("hook").description("Hooks that check changes against Arbiter (installed by `hooks install`)");
 hook
   .command("claude-code")
-  .description("Claude Code PreToolUse hook: blocks edits to Enforce areas until the agent has asked. Reads the hook input on stdin.")
+  .description("Claude Code PreToolUse hook: blocks edits to Enforce areas until the agent has asked, and commands that skip the checks. Reads the hook input on stdin.")
   .option(...urlOption)
   .option(...tokenOption)
   .action(async (o: { url: string; tokenFile: string }) => {
     const input = JSON.parse((await readInput()) || "{}") as { tool_name?: string; tool_input?: Record<string, unknown>; cwd?: string };
-    const files = filesFromToolCall(input.tool_name ?? "", input.tool_input);
-    if (!files.length) return;
     const project = process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd();
     let root = project;
     try {
@@ -334,6 +332,13 @@ hook
     } catch {
       // not a git repo: use the project folder
     }
+    const bypass = bypassReason(input.tool_name ?? "", input.tool_input, root);
+    if (bypass) {
+      console.log(JSON.stringify(claudeHookBypass(bypass)));
+      return;
+    }
+    const files = filesFromToolCall(input.tool_name ?? "", input.tool_input);
+    if (!files.length) return;
     const paths = relativePaths(root, files);
     if (!paths.length) return;
     let out: object | null;

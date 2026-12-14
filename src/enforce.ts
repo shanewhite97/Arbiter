@@ -58,6 +58,47 @@ export function relativePaths(root: string, files: string[]): string[] {
   return out;
 }
 
+const PROTECTED_FILES = [/^\.git\//, /^\.claude\/settings(\.local)?\.json$/];
+const BYPASS_COMMANDS: [RegExp, string][] = [
+  [/--no-verify\b/, "skips git hooks (--no-verify)"],
+  [/\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*\s-[a-zA-Z]*n[a-zA-Z]*(\s|$)/, "skips git hooks (git commit -n)"],
+  [/core\.hooksPath/i, "changes where git looks for hooks (core.hooksPath)"],
+  [/\.git\/hooks/, "touches git hooks"],
+  [/\.claude\/settings(\.local)?\.json/, "touches the Claude Code settings that hold Arbiter's hook"],
+];
+
+/**
+ * Why a tool call would get round Arbiter's checks, or null. Agents may not skip
+ * the commit hook, turn hooks off, or edit the hooks and settings that enforce
+ * the rules. A person can still do these in their own terminal.
+ */
+export function bypassReason(toolName: string, toolInput: Record<string, unknown> | undefined, root: string): string | null {
+  if (toolName === "Bash" && typeof toolInput?.command === "string") {
+    // Quoted text (a commit message) is blanked first, so "-n" in a message isn't read as a flag.
+    const unquoted = toolInput.command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''");
+    for (const [re, what] of BYPASS_COMMANDS) {
+      if (re.test(toolInput.command) && (!what.includes("commit -n") || re.test(unquoted))) return `This command ${what}.`;
+    }
+    return null;
+  }
+  for (const p of relativePaths(root, filesFromToolCall(toolName, toolInput))) {
+    if (PROTECTED_FILES.some((re) => re.test(p))) return `${p} is part of how Arbiter's checks are enforced.`;
+  }
+  return null;
+}
+
+export function claudeHookBypass(reason: string): object {
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason:
+        `Arbiter: ${reason} Agents may not skip or change Arbiter's checks. ` +
+        "If a check is wrong, tell the person; they can run the command themselves.",
+    },
+  };
+}
+
 /**
  * What the Claude Code PreToolUse hook prints. A block denies the tool call and
  * tells the agent what to do; a warning adds context and lets the normal
