@@ -102,8 +102,25 @@ export function parseConfig(raw: unknown): Config {
   return configSchema.parse(raw ?? {});
 }
 
-export function loadConfig(path = process.env.ARBITER_CONFIG ?? "arbiter.config.yaml"): Config {
-  const raw = existsSync(path) ? parse(readFileSync(path, "utf8")) : {};
+/**
+ * Where the live settings are looked for, first match wins. Your own settings
+ * live outside the repo (~/.config/arbiter/arbiter.config.yaml), so a git pull
+ * can't overwrite them; the repo's arbiter.config.yaml is the starting template.
+ * ARBITER_CONFIG can give a list separated by ":".
+ */
+export function configPaths(): string[] {
+  if (process.env.ARBITER_CONFIG) return process.env.ARBITER_CONFIG.split(":").filter(Boolean);
+  const home = process.env.HOME ? [`${process.env.HOME}/.config/arbiter/arbiter.config.yaml`] : [];
+  return [...home, "arbiter.config.yaml"];
+}
+
+/** The settings file in use, or null if none of the paths exists. */
+export function configPath(): string | null {
+  return configPaths().find((p) => existsSync(p)) ?? null;
+}
+
+export function loadConfig(path: string | null = configPath()): Config {
+  const raw = path && existsSync(path) ? parse(readFileSync(path, "utf8")) : {};
   const config = parseConfig(raw);
   if (process.env.DATABASE_URL) config.service.database_url = process.env.DATABASE_URL;
   if (process.env.ARBITER_PORT) config.service.port = Number(process.env.ARBITER_PORT);

@@ -25,7 +25,8 @@ services:
     environment:
       DATABASE_URL: postgres://arbiter:${POSTGRES_PASSWORD}@db:5432/arbiter
       ARBITER_HOST: 0.0.0.0
-      ARBITER_CONFIG: /config/arbiter.config.yaml
+      # Your settings in ~/.config/arbiter/arbiter.config.yaml win; the repo's file is the fallback template.
+      ARBITER_CONFIG: /run/arbiter/arbiter.config.yaml:/config/arbiter.config.yaml
       ARBITER_KEY_FILE: /data/receipt-key.pem
       # The GitHub App's private key for PR review (docs/pr-review.md). Kept outside every repo.
       ARBITER_GITHUB_KEY_FILE: /run/arbiter/github-app.pem
