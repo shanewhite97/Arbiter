@@ -65,6 +65,24 @@ export function createApp(service: DecisionService): express.Express {
   v1.post("/rulings/:id/confirm", route((req, me) => service.confirm(String(req.params.id), me.id), { people: true }));
   v1.post("/rulings/:id/overrule", route((req, me) => service.overrule(String(req.params.id), req.body?.answer, req.body?.why, me.id), { people: true }));
   v1.post("/escalations/:id/dismiss", route(async (req) => { await service.dismiss(String(req.params.id)); return { ok: true }; }, { people: true }));
+  v1.post("/proposals", route((req, me) => service.propose(req.body, me.id)));
+  v1.post("/rulings/:id/reject", route((req, me) => service.reject(String(req.params.id), me.id, req.body?.reason), { people: true }));
+  v1.post("/rulings/:id/edit", route((req) => service.editProposal(String(req.params.id), req.body ?? {}), { people: true }));
+  v1.get("/conflicts", route((req) => service.listConflicts(req.query.status ? String(req.query.status) : undefined)));
+  v1.post("/conflicts", route((req, me) => service.reportConflict(req.body, me.id)));
+  v1.post("/conflicts/:id/resolve", route((req, me) => service.resolveConflict(String(req.params.id), req.body, me.id), { people: true }));
+  v1.post("/terms/import", route((req) => service.importGlossary(String(req.body?.markdown ?? ""), req.body?.source)));
+  v1.get("/terms", route(() => service.listTerms()));
+  v1.get("/adr/topics", route(() => service.adrTopics()));
+  v1.get("/adr", async (req, res) => {
+    try {
+      const ids = req.query.ids ? String(req.query.ids).split(",") : undefined;
+      const md = await service.exportAdr({ scope: req.query.scope ? String(req.query.scope) : undefined, ids, title: req.query.title ? String(req.query.title) : undefined });
+      res.type("text/markdown").send(md);
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
   app.use("/v1", v1);
 
   // MCP over Streamable HTTP, stateless: a fresh server per request, bound to the caller.
@@ -77,6 +95,11 @@ export function createApp(service: DecisionService): express.Express {
       logDecision: (i) => service.logDecision(i as never, me.id),
       search: (q) => service.search(q),
       verifyReceipt: (r) => service.verifyReceipt(r),
+      propose: (i) => service.propose(i as never, me.id),
+      reportConflict: (i) => service.reportConflict(i as never, me.id),
+      importGlossary: (m, src) => service.importGlossary(m, src),
+      listConflicts: () => service.listConflicts(),
+      exportAdr: (o) => service.exportAdr(o),
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {

@@ -146,6 +146,15 @@ npm install && npm run build
 
 Then follow [docs/agent-setup.md](docs/agent-setup.md) to connect Claude Code and Antigravity.
 
+To seed Arbiter with the decisions already in the game's docs, follow [docs/discovery.md](docs/discovery.md).
+
+### Updating
+
+```bash
+git pull
+docker compose up -d --build   # rebuilds and applies any new database migrations
+```
+
 ### Day to day
 
 ```bash
@@ -171,6 +180,12 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | `search <text>` | Search rulings and terms |
 | `stats` | Ask rate and ledger counts |
 | `verify <receipt>` | Check a receipt against the log |
+| `review` | Go through conflicts and proposed rulings: confirm, edit, reject or settle (use `exec -it`) |
+| `rulings reject <id> [-w <why>]` | Turn down a proposal |
+| `conflicts list` / `conflicts resolve <id> --action ...` | Disagreements between rulings, docs and code |
+| `terms import [file]` / `terms list` | Load a glossary as defined terms (stdin with `exec -T ... < GLOSSARY.md`) |
+| `adr topics` / `adr export --scope <tag>` | Generate an ADR from rulings that share a tag |
+| `discovery-prompt` | Print the discovery scan instructions for an agent |
 | `token add <agent:name or human:name>` | Create an access token |
 
 ## Develop

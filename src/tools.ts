@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { askInput, answerInput, logInput } from "./service.js";
+import { askInput, answerInput, logInput, proposeInput, conflictInput } from "./service.js";
+import { DISCOVERY_PROMPT } from "./discovery.js";
 import { z } from "zod";
 
 /**
@@ -12,6 +13,11 @@ export interface AgentApi {
   logDecision(input: unknown): Promise<unknown>;
   search(query: string): Promise<unknown>;
   verifyReceipt(receipt: string): Promise<unknown>;
+  propose(input: unknown): Promise<unknown>;
+  reportConflict(input: unknown): Promise<unknown>;
+  importGlossary(markdown: string, source?: string): Promise<unknown>;
+  listConflicts(): Promise<unknown>;
+  exportAdr(opts: { scope?: string; ids?: string[]; title?: string }): Promise<string>;
 }
 
 export const SERVER_INSTRUCTIONS = `Arbiter holds this project's past decisions and answers questions from them.
@@ -19,7 +25,8 @@ Before you make a choice a person might care about (naming, structure, UI, copy,
 If ask returns status "answered", follow the answer and keep the receipt.
 If it returns "needs_person", stop, ask the person in the chat, then record their answer and reason with answer.
 If you made a choice without asking, call log_decision so it can be reviewed.
-When you hand in work, list the receipts you were given.`;
+When you hand in work, list the receipts you were given.
+When you record an answer or a decision, fill its context: the options weighed and why, the constraints, the consequences.`;
 
 function json(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
@@ -77,5 +84,65 @@ export function registerTools(server: McpServer, api: AgentApi): void {
       annotations: { readOnlyHint: true },
     },
     async ({ receipt }) => json(await api.verifyReceipt(receipt)),
+  );
+  server.registerTool(
+    "propose_rulings",
+    {
+      title: "Propose rulings found in docs",
+      description:
+        "Record decisions found in the repo's docs as proposals for the owner to confirm. Returns similar existing rulings for each, " +
+        "so you can report conflicts. Proposals are not used to answer questions until confirmed.",
+      inputSchema: proposeInput.shape,
+    },
+    async (args) => json(await api.propose(args)),
+  );
+  server.registerTool(
+    "report_conflict",
+    {
+      title: "Report a conflict",
+      description:
+        "Report that a ruling disagrees with another ruling, or with a doc, ADR or piece of code. It goes to the owner's inbox. Don't settle it yourself.",
+      inputSchema: conflictInput.shape,
+    },
+    async (args) => json(await api.reportConflict(args)),
+  );
+  server.registerTool(
+    "import_glossary",
+    {
+      title: "Import a glossary",
+      description: "Load glossary terms as defined terms. Send the file's full Markdown; terms are written as **Term**: followed by the definition.",
+      inputSchema: { markdown: z.string().min(1), source: z.string().default("GLOSSARY.md") },
+    },
+    async ({ markdown, source }) => json(await api.importGlossary(markdown, source)),
+  );
+  server.registerTool(
+    "list_conflicts",
+    {
+      title: "List open conflicts",
+      description: "Open conflicts between rulings, docs and code, waiting for the owner.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => json(await api.listConflicts()),
+  );
+  server.registerTool(
+    "export_adr",
+    {
+      title: "Generate an ADR",
+      description:
+        "Generate an ADR in Markdown from active rulings, by scope tag or by ids. ADRs are a view of the ledger: write the result to a file " +
+        "if asked, but never edit an ADR by hand; change the rulings instead.",
+      inputSchema: { scope: z.string().optional(), ids: z.array(z.string()).optional(), title: z.string().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => ({ content: [{ type: "text" as const, text: await api.exportAdr(args) }] }),
+  );
+  server.registerPrompt(
+    "discover",
+    {
+      title: "Seed Arbiter from this repo",
+      description: "Read the repo's docs, glossary and ADRs, and propose founding rulings, conflicts and areas for the owner to review.",
+    },
+    () => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: DISCOVERY_PROMPT } }] }),
   );
 }

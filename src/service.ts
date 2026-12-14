@@ -4,9 +4,12 @@ import type { Db } from "./db.js";
 import { type Config, type Mode, type Stakes, STAKES, resolveArea, thresholdFor } from "./config.js";
 import { type Embedder, toPgVector } from "./embed.js";
 import { type Signer, type ReceiptPayload, questionHash } from "./receipts.js";
-import { type Candidate, type Score, score } from "./confidence.js";
+import { type Candidate, type Score, score, normalise } from "./confidence.js";
+import { parseGlossary, renderAdr, titleFor } from "./docs.js";
 
 export const DECIDER = "model:precedent-vote";
+/** Similarity above which two questions with the same answer are the same decision. */
+const DUPLICATE_SIMILARITY = 0.97;
 
 // ---------------------------------------------------------------------------
 // Inputs. The same schemas back the HTTP API and the MCP tools.
@@ -22,6 +25,25 @@ export const askInput = z.object({
 });
 export type AskInput = z.input<typeof askInput>;
 
+export const decisionContext = z
+  .object({
+    options_considered: z
+      .array(
+        z.object({
+          option: z.string().min(1),
+          chosen: z.boolean().default(false),
+          reason: z.string().optional().describe("Why it was chosen or rejected."),
+        }),
+      )
+      .default([])
+      .describe("Every option that was weighed, including the ones turned down, with the reason for each."),
+    constraints: z.array(z.string()).default([]).describe("Facts or principles the decision rests on, such as 'mobile is the priority'."),
+    consequences: z.string().optional().describe("What follows from the decision: what it makes easier, harder or necessary."),
+    background: z.string().optional().describe("The situation that raised the question."),
+  })
+  .describe("The full context of the decision, so later readers and models can reason from it.");
+export type DecisionContext = z.infer<typeof decisionContext>;
+
 export const answerInput = z.object({
   escalation_id: z.string().describe("The escalation_id that ask returned."),
   answer: z.string().min(1).describe("The person's answer, in their words or as the chosen option."),
@@ -30,6 +52,8 @@ export const answerInput = z.object({
   scope: z.array(z.string()).default([]).describe("Optional tags, such as ui or typography."),
   reversible: z.boolean().default(true),
   source: z.string().optional().describe("Link to where the answer was given, if any."),
+  title: z.string().optional().describe("A short name for the decision, such as 'Pixel font for all UI text'."),
+  context: decisionContext.optional(),
 });
 export type AnswerInput = z.input<typeof answerInput>;
 
@@ -57,8 +81,62 @@ export const ruleInput = z.object({
   source: z.string().optional(),
   supersedes: z.string().optional(),
   reversible: z.boolean().default(true),
+  title: z.string().optional(),
+  context: decisionContext.optional(),
+  source_ref: z.string().optional(),
+  status: z.enum(["active", "proposed"]).default("active"),
 });
 export type RuleInput = z.input<typeof ruleInput>;
+
+export const proposalInput = z.object({
+  title: z.string().min(3).describe("A short name for the decision."),
+  question: z.string().min(3).describe("The question this decision answers, phrased as an agent would ask it."),
+  answer: z.string().min(1).describe("What was decided, as stated in the source."),
+  why: z.string().min(3).describe("The reason, from the source. If the source gives none, say so."),
+  options: z.array(z.string()).default([]),
+  area: z.string().optional(),
+  scope: z.array(z.string()).default([]).describe("Topic tags, such as currency or combat. Related decisions should share a tag: ADRs are generated per tag."),
+  stakes: z.enum(STAKES).optional(),
+  kind: z.enum(["precedent", "rule"]).default("precedent").describe("rule for a general principle that covers many questions; precedent for one specific choice."),
+  context: decisionContext.optional(),
+  source: z.string().min(1).describe("The file it came from, such as GAME_DESIGN.md."),
+  source_ref: z.string().optional().describe("Where in the file, such as a heading anchor or line range."),
+});
+export type ProposalInput = z.input<typeof proposalInput>;
+
+export const proposeInput = z.object({
+  proposals: z.array(proposalInput).min(1).max(50),
+});
+
+export const conflictInput = z.object({
+  ruling_id: z.string().describe("The ruling (active or proposed) involved in the conflict."),
+  other_id: z.string().optional().describe("The other ruling, when two rulings disagree."),
+  artifact: z.string().optional().describe("The doc, ADR or code location that contradicts the ruling, such as GAME_DESIGN.md#currency."),
+  description: z.string().min(10).describe("What disagrees, quoting both sides briefly."),
+});
+export type ConflictInput = z.input<typeof conflictInput>;
+
+export const resolveInput = z.object({
+  action: z.enum(["keep", "overrule", "fix_artifact", "dismiss"]),
+  keep: z.string().optional().describe("For keep: the ruling id that wins."),
+  answer: z.string().optional().describe("For overrule: the new answer."),
+  why: z.string().optional().describe("For overrule: the reason. For the others: an optional note."),
+});
+export type ResolveInput = z.input<typeof resolveInput>;
+
+export interface Conflict {
+  id: string;
+  ruling_id: string;
+  other_id: string | null;
+  artifact: string | null;
+  description: string;
+  area: string | null;
+  owner: string | null;
+  reported_by: string;
+  status: string;
+  resolution: unknown;
+  created_at: string;
+}
 
 // ---------------------------------------------------------------------------
 // Results
@@ -115,11 +193,14 @@ export interface Ruling {
   source: string | null;
   outcome: unknown;
   ask_id: string | null;
+  title: string | null;
+  context: DecisionContext | Record<string, never>;
+  source_ref: string | null;
   created_at: string;
 }
 
 const RULING_COLUMNS = `id, kind, question, options, answer, why, area, scope, decided_by, recorded_by, confidence, stakes,
-  reversible, mode, status, supersedes, source, outcome, ask_id, created_at`;
+  reversible, mode, status, supersedes, source, outcome, ask_id, title, context, source_ref, created_at`;
 
 export class HttpError extends Error {
   constructor(
@@ -271,6 +352,7 @@ export class DecisionService {
       {
         question: e.question, answer: input.answer, why: input.why, options: e.options, area: e.area, scope: input.scope,
         stakes: e.stakes, decided_by: decidedBy, source: input.source ?? `escalation:${e.id}`, reversible: input.reversible,
+        title: input.title, context: input.context,
       },
       recordedBy,
       e.ask_id,
@@ -338,11 +420,13 @@ export class DecisionService {
         if (r.rowCount === 0) throw new HttpError(404, `No active ruling ${input.supersedes} to supersede`);
       }
       await client.query(
-        `INSERT INTO rulings (id, kind, question, options, answer, why, area, scope, decided_by, recorded_by, stakes, reversible, mode, status, supersedes, source, ask_id, embedding)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'active', $14, $15, $16, $17)`,
+        `INSERT INTO rulings (id, kind, question, options, answer, why, area, scope, decided_by, recorded_by, stakes, reversible, mode, status,
+           supersedes, source, ask_id, embedding, title, context, source_ref)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
         [id, input.kind, input.question, JSON.stringify(input.options), input.answer, input.why, area.name, input.scope, decidedBy,
           recordedBy === decidedBy ? null : recordedBy, input.stakes ?? area.stakes, input.reversible,
-          area.mode, input.supersedes ?? null, input.source ?? null, askId, toPgVector(embedding)],
+          area.mode, input.status, input.supersedes ?? null, input.source ?? null, askId, toPgVector(embedding),
+          input.title ?? null, JSON.stringify(input.context ?? {}), input.source_ref ?? null],
       );
       if (input.supersedes) {
         await client.query(`INSERT INTO links (from_id, rel, to_id) VALUES ($1, 'supersedes', $2) ON CONFLICT DO NOTHING`, [id, input.supersedes]);
@@ -437,6 +521,218 @@ export class DecisionService {
       await this.db.query(`UPDATE terms SET embedding = $1 WHERE term = $2`, [toPgVector(await this.embedder.embed(`${t.term}: ${t.definition}`)), t.term]);
     }
     return rows.length + terms.length;
+  }
+
+  // --- reconciliation: proposals and conflicts ----------------------------
+
+  /**
+   * Records decisions found in docs as proposals for the owner to confirm.
+   * For each one, returns close existing rulings so the caller can judge
+   * whether they agree, and report a conflict when they don't.
+   */
+  async propose(raw: z.input<typeof proposeInput>, recordedBy: string) {
+    const { proposals } = proposeInput.parse(raw);
+    const results = [];
+    for (const p of proposals) {
+      const area = this.area(p.area);
+      const embedding = await this.embedder.embed(p.question);
+      const similar = await this.similar(embedding, ["active", "proposed", "rejected"], 5);
+      const same = similar.find((r) => r.similarity >= DUPLICATE_SIMILARITY && normalise(r.answer) === normalise(p.answer));
+      if (same) {
+        results.push({ title: p.title, status: same.status === "rejected" ? "previously_rejected" : "duplicate", of: same.id });
+        continue;
+      }
+      const ruling = await this.addRuling(
+        { ...p, area: area.name, decided_by: area.owner, status: "proposed" },
+        recordedBy,
+      );
+      results.push({
+        title: p.title,
+        status: "proposed",
+        id: ruling.id,
+        similar: similar
+          .filter((r) => r.status !== "rejected")
+          .map((r) => ({ id: r.id, status: r.status, question: r.question, answer: r.answer, why: r.why, similarity: r.similarity })),
+      });
+    }
+    return {
+      results,
+      next_step:
+        "For each proposal with similar rulings, compare the answers. If one disagrees with another, call report_conflict. " +
+        "Proposals stay inactive until the owner confirms them with `arbiter review`.",
+    };
+  }
+
+  async reportConflict(raw: ConflictInput, reportedBy: string): Promise<Conflict> {
+    const input = conflictInput.parse(raw);
+    if (!input.other_id && !input.artifact) throw new HttpError(400, "Give other_id or artifact: what does the ruling conflict with?");
+    const ruling = await this.getRuling(input.ruling_id);
+    if (!ruling) throw new HttpError(404, `No ruling ${input.ruling_id}`);
+    if (input.other_id && !(await this.getRuling(input.other_id))) throw new HttpError(404, `No ruling ${input.other_id}`);
+    const area = this.area(ruling.area ?? undefined);
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      const id = await this.nextId(client, "conflict");
+      await client.query(
+        `INSERT INTO conflicts (id, ruling_id, other_id, artifact, description, area, owner, reported_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [id, input.ruling_id, input.other_id ?? null, input.artifact ?? null, input.description, area.name, area.owner, reportedBy],
+      );
+      await client.query("COMMIT");
+      return (await this.getConflict(id))!;
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getConflict(id: string): Promise<Conflict | null> {
+    const r = await this.db.query<Conflict>(`SELECT * FROM conflicts WHERE id = $1`, [id]);
+    return r.rows[0] ?? null;
+  }
+
+  async listConflicts(status = "open"): Promise<Conflict[]> {
+    const r = await this.db.query<Conflict>(`SELECT * FROM conflicts WHERE status = $1 ORDER BY created_at`, [status]);
+    return r.rows;
+  }
+
+  /**
+   * Settles a conflict. keep: one ruling wins and the other is superseded (or
+   * rejected, if it was only proposed). overrule: a new ruling replaces both.
+   * fix_artifact: the ruling stands and the doc or code must change.
+   * dismiss: not a real conflict.
+   */
+  async resolveConflict(id: string, raw: ResolveInput, by: string): Promise<Conflict> {
+    const input = resolveInput.parse(raw);
+    const c = await this.getConflict(id);
+    if (!c) throw new HttpError(404, `No conflict ${id}`);
+    if (c.status !== "open") throw new HttpError(409, `Conflict ${id} is already ${c.status}`);
+    const resolution: Record<string, unknown> = { action: input.action, by, at: new Date().toISOString(), note: input.why ?? null };
+
+    if (input.action === "keep") {
+      const sides = [c.ruling_id, c.other_id].filter(Boolean) as string[];
+      if (!input.keep || !sides.includes(input.keep)) throw new HttpError(400, `keep must be one of ${sides.join(", ")}`);
+      const loser = sides.find((x) => x !== input.keep);
+      await this.activate(input.keep, by);
+      if (loser) await this.retire(loser, input.keep);
+      resolution.kept = input.keep;
+    } else if (input.action === "overrule") {
+      if (!input.answer || !input.why) throw new HttpError(400, "overrule needs answer and why");
+      const replaced = await this.overrule(c.ruling_id, input.answer, input.why, by);
+      if (c.other_id) await this.retire(c.other_id, replaced.id);
+      resolution.new_ruling = replaced.id;
+    } else if (input.action === "fix_artifact") {
+      if (!c.artifact) throw new HttpError(400, "fix_artifact is for conflicts with a doc or code; this one is between two rulings");
+      await this.activate(c.ruling_id, by);
+      resolution.artifact_to_fix = c.artifact;
+    }
+
+    await this.db.query(
+      `UPDATE conflicts SET status = $2, resolution = $3, resolved_at = now() WHERE id = $1`,
+      [id, input.action === "dismiss" ? "dismissed" : "resolved", JSON.stringify(resolution)],
+    );
+    return (await this.getConflict(id))!;
+  }
+
+  /** Turns down a proposal. It is kept, marked rejected, so it isn't proposed again. */
+  async reject(id: string, by: string, reason?: string): Promise<Ruling> {
+    const r = await this.db.query(
+      `UPDATE rulings SET status = 'rejected', outcome = $2 WHERE id = $1 AND status = 'proposed'`,
+      [id, JSON.stringify({ checked_at: new Date().toISOString(), result: "rejected", by, reason: reason ?? null })],
+    );
+    if (r.rowCount === 0) throw new HttpError(404, `No proposed ruling ${id}`);
+    return (await this.getRuling(id))!;
+  }
+
+  /** Edits a proposal before it is confirmed. Active rulings are changed by overruling, never edited. */
+  async editProposal(id: string, changes: { answer?: string; why?: string; title?: string; question?: string; scope?: string[] }): Promise<Ruling> {
+    const old = await this.getRuling(id);
+    if (!old || old.status !== "proposed") throw new HttpError(404, `No proposed ruling ${id}`);
+    const question = changes.question ?? old.question;
+    const embedding = changes.question ? toPgVector(await this.embedder.embed(question)) : null;
+    await this.db.query(
+      `UPDATE rulings SET answer = $2, why = $3, title = $4, question = $5, scope = $6, embedding = coalesce($7::vector, embedding) WHERE id = $1`,
+      [id, changes.answer ?? old.answer, changes.why ?? old.why, changes.title ?? old.title, question, changes.scope ?? old.scope, embedding],
+    );
+    return (await this.getRuling(id))!;
+  }
+
+  // --- glossary and ADRs ---------------------------------------------------
+
+  /**
+   * Loads a glossary written as `**Term**:` followed by its definition, the
+   * format of the game's GLOSSARY.md. Lines such as `_Avoid_: x` are kept with the definition.
+   */
+  async importGlossary(markdown: string, source = "GLOSSARY.md"): Promise<{ imported: number; terms: string[] }> {
+    const terms = parseGlossary(markdown);
+    for (const t of terms) await this.upsertTerm(t.term, t.definition, source);
+    return { imported: terms.length, terms: terms.map((t) => t.term) };
+  }
+
+  async listTerms(): Promise<{ term: string; definition: string; source: string | null }[]> {
+    return (await this.db.query(`SELECT term, definition, source FROM terms ORDER BY term`)).rows;
+  }
+
+  /** Scope tags on active rulings, with counts: each is a candidate ADR. */
+  async adrTopics(): Promise<{ scope: string; rulings: number }[]> {
+    const r = await this.db.query<{ scope: string; rulings: number }>(
+      `SELECT s AS scope, count(*)::int AS rulings FROM rulings, unnest(scope) AS s
+       WHERE status = 'active' GROUP BY s ORDER BY count(*) DESC, s`,
+    );
+    return r.rows;
+  }
+
+  /**
+   * Generates an ADR from a cluster of active rulings, picked by scope tag or
+   * by id. The ADR is a view: to change it, change the rulings.
+   */
+  async exportAdr(opts: { scope?: string; ids?: string[]; title?: string }): Promise<string> {
+    if (!opts.scope && !opts.ids?.length) throw new HttpError(400, "Give a scope tag or a list of ruling ids");
+    const rulings = (
+      await this.db.query<Ruling>(
+        `SELECT ${RULING_COLUMNS} FROM rulings
+         WHERE status = 'active' AND (($1::text IS NOT NULL AND $1 = ANY(scope)) OR id = ANY($2::text[]))
+         ORDER BY created_at, id`,
+        [opts.scope ?? null, opts.ids ?? []],
+      )
+    ).rows;
+    if (rulings.length === 0) throw new HttpError(404, "No active rulings match");
+    const replaced = (
+      await this.db.query<Ruling>(
+        `SELECT ${RULING_COLUMNS} FROM rulings WHERE id = ANY($1::text[]) ORDER BY created_at`,
+        [rulings.map((r) => r.supersedes).filter(Boolean)],
+      )
+    ).rows;
+    return renderAdr(opts.title ?? titleFor(opts.scope, rulings), rulings, replaced);
+  }
+
+  private async similar(embedding: number[], statuses: string[], limit: number) {
+    const r = await this.db.query<{ id: string; status: string; question: string; answer: string; why: string | null; similarity: number }>(
+      `SELECT id, status, question, answer, why, round((1 - (embedding <=> $1))::numeric, 3)::float AS similarity
+       FROM rulings WHERE status = ANY($2::text[]) AND (1 - (embedding <=> $1)) >= $3
+       ORDER BY embedding <=> $1 LIMIT $4`,
+      [toPgVector(embedding), statuses, this.config.retrieval.near, limit],
+    );
+    return r.rows;
+  }
+
+  private async activate(id: string, by: string): Promise<void> {
+    const r = await this.getRuling(id);
+    if (r?.status === "proposed") await this.confirm(id, by);
+  }
+
+  private async retire(id: string, replacedBy: string): Promise<void> {
+    const r = await this.getRuling(id);
+    if (!r) return;
+    if (r.status === "proposed") {
+      await this.db.query(`UPDATE rulings SET status = 'rejected' WHERE id = $1`, [id]);
+    } else if (r.status === "active") {
+      await this.db.query(`UPDATE rulings SET status = 'superseded' WHERE id = $1`, [id]);
+    }
+    await this.db.query(`INSERT INTO links (from_id, rel, to_id) VALUES ($1, 'supersedes', $2) ON CONFLICT DO NOTHING`, [replacedBy, id]);
   }
 
   // --- inbox and receipts --------------------------------------------------
@@ -544,12 +840,13 @@ export class DecisionService {
     });
   }
 
-  private async nextId(client: { query: Db["query"] }, kind: "precedent" | "rule"): Promise<string> {
-    if (kind === "rule") {
-      const r = await client.query<{ n: string }>(`SELECT nextval('rule_seq') AS n`);
-      return `R-${String(r.rows[0]!.n).padStart(3, "0")}`;
-    }
-    const r = await client.query<{ n: string }>(`SELECT nextval('ruling_seq') AS n`);
-    return `D-${String(r.rows[0]!.n).padStart(4, "0")}`;
+  /** Gap-free ids: the counter row is updated in the caller's transaction, so a rollback returns the number. */
+  private async nextId(client: { query: Db["query"] }, kind: "precedent" | "rule" | "conflict"): Promise<string> {
+    const name = kind === "precedent" ? "ruling" : kind;
+    const r = await client.query<{ value: string }>(`UPDATE counters SET value = value + 1 WHERE name = $1 RETURNING value`, [name]);
+    const n = String(r.rows[0]!.value);
+    if (kind === "rule") return `R-${n.padStart(3, "0")}`;
+    if (kind === "conflict") return `C-${n.padStart(3, "0")}`;
+    return `D-${n.padStart(4, "0")}`;
   }
 }

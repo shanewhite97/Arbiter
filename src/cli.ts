@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { Command } from "commander";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -10,6 +10,15 @@ import { Ed25519Signer } from "./receipts.js";
 import { DecisionService } from "./service.js";
 import { createApp } from "./http.js";
 import { registerTools, SERVER_INSTRUCTIONS } from "./tools.js";
+import { DISCOVERY_PROMPT } from "./discovery.js";
+import { review } from "./review.js";
+
+async function readInput(file?: string): Promise<string> {
+  if (file && file !== "-") return readFileSync(file, "utf8");
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 // Load .env when present, so local runs pick up DATABASE_URL without exporting it.
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -135,6 +144,70 @@ rulings
   .option("--by <human>")
   .action((id: string, o: { answer: string; why: string; by?: string }) => withService((s, c) => s.overrule(id, o.answer, o.why, me(c, o.by)))());
 
+rulings
+  .command("reject <id>")
+  .description("Turn down a proposed ruling")
+  .option("-w, --why <reason>")
+  .option("--by <human>")
+  .action((id: string, o: { why?: string; by?: string }) => withService((s, c) => s.reject(id, me(c, o.by), o.why))());
+
+program
+  .command("review")
+  .description("Go through open conflicts and proposed rulings one by one: confirm, edit, reject or settle")
+  .option("--by <human>")
+  .action(async (o: { by?: string }) => {
+    const { db, service, config } = await open();
+    try {
+      await review(service, me(config, o.by));
+    } finally {
+      await db.end();
+    }
+  });
+
+const conflicts = program.command("conflicts").description("Disagreements between rulings, docs and code");
+conflicts
+  .command("list")
+  .option("--status <status>", "open, resolved or dismissed", "open")
+  .action((o: { status: string }) => withService((s) => s.listConflicts(o.status))());
+conflicts
+  .command("resolve <id>")
+  .description("Settle a conflict")
+  .requiredOption("--action <action>", "keep, overrule, fix_artifact or dismiss")
+  .option("--keep <ruling>", "for keep: the ruling that wins")
+  .option("-a, --answer <answer>", "for overrule")
+  .option("-w, --why <why>", "for overrule; a note otherwise")
+  .option("--by <human>")
+  .action((id: string, o: { action: string; keep?: string; answer?: string; why?: string; by?: string }) =>
+    withService((s, c) => s.resolveConflict(id, { action: o.action as never, keep: o.keep, answer: o.answer, why: o.why }, me(c, o.by)))(),
+  );
+
+const terms = program.command("terms").description("Defined terms from the glossary");
+terms
+  .command("import [file]")
+  .description("Import a glossary from a file, or from stdin when the file is - or left out")
+  .option("--source <name>", "name to record as the source", "GLOSSARY.md")
+  .action((file: string | undefined, o: { source: string }) =>
+    withService(async (s) => s.importGlossary(await readInput(file), o.source))(),
+  );
+terms.command("list").action(() => withService((s) => s.listTerms())());
+
+const adr = program.command("adr").description("ADRs generated from rulings");
+adr.command("topics").description("Scope tags with active rulings: each can become an ADR").action(() => withService((s) => s.adrTopics())());
+adr
+  .command("export")
+  .description("Print an ADR for a scope tag or a list of rulings")
+  .option("--scope <tag>")
+  .option("--ids <list>", "comma-separated ruling ids")
+  .option("--title <title>")
+  .action((o: { scope?: string; ids?: string; title?: string }) =>
+    withService((s) => s.exportAdr({ scope: o.scope, ids: o.ids?.split(",").map((x) => x.trim()), title: o.title }))(),
+  );
+
+program
+  .command("discovery-prompt")
+  .description("Print the discovery scan instructions to paste into an agent")
+  .action(() => console.log(DISCOVERY_PROMPT));
+
 program
   .command("search <query>")
   .action((q: string) => withService((s) => s.search(q))());
@@ -169,10 +242,12 @@ program
         headers: { authorization: `Bearer ${tokenValue}`, "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(`Arbiter ${res.status}: ${JSON.stringify(data)}`);
-      return data;
+      const text = await res.text();
+      if (!res.ok) throw new Error(`Arbiter ${res.status}: ${text}`);
+      return res.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text;
     };
+    const qs = (o: Record<string, string | undefined>) =>
+      new URLSearchParams(Object.entries(o).filter((e): e is [string, string] => e[1] !== undefined)).toString();
     const server = new McpServer({ name: "arbiter", version: "0.1.0" }, { instructions: SERVER_INSTRUCTIONS });
     registerTools(server, {
       ask: (i) => call("POST", "/v1/ask", i),
@@ -180,6 +255,11 @@ program
       logDecision: (i) => call("POST", "/v1/log", i),
       search: (q) => call("GET", `/v1/search?q=${encodeURIComponent(q)}`),
       verifyReceipt: (r) => call("POST", "/v1/verify", { receipt: r }),
+      propose: (i) => call("POST", "/v1/proposals", i),
+      reportConflict: (i) => call("POST", "/v1/conflicts", i),
+      importGlossary: (markdown, source) => call("POST", "/v1/terms/import", { markdown, source }),
+      listConflicts: () => call("GET", "/v1/conflicts"),
+      exportAdr: (a) => call("GET", `/v1/adr?${qs({ scope: a.scope, ids: a.ids?.join(","), title: a.title })}`),
     });
     await server.connect(new StdioServerTransport());
   });
