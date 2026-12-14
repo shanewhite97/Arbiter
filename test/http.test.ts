@@ -53,6 +53,21 @@ describe("HTTP API", () => {
   });
 });
 
+describe("reconciliation over HTTP", () => {
+  it("lets agents propose and report conflicts, but only people settle them", async () => {
+    const proposed = await post("/v1/proposals", agentToken, {
+      proposals: [{ title: "Gold for spending", question: "Which colour marks spending?", answer: "gold", why: "Convention.", source: "GAME_DESIGN.md" }],
+    });
+    expect(proposed.status).toBe(200);
+    const id = (await proposed.json()).results[0].id;
+    const conflict = await post("/v1/conflicts", agentToken, { ruling_id: id, artifact: "GLOSSARY.md#bills", description: "The glossary says Bills are green." });
+    expect(conflict.status).toBe(200);
+    const cid = (await conflict.json()).id;
+    expect((await post(`/v1/conflicts/${cid}/resolve`, agentToken, { action: "dismiss" })).status).toBe(403);
+    expect((await post(`/v1/conflicts/${cid}/resolve`, humanToken, { action: "fix_artifact" })).status).toBe(200);
+  });
+});
+
 describe("MCP endpoint", () => {
   it("lists the tools and runs the ask → answer loop", async () => {
     const client = new Client({ name: "test", version: "1" });
@@ -60,7 +75,11 @@ describe("MCP endpoint", () => {
       new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${agentToken}` } } }),
     );
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(["answer", "ask", "log_decision", "search", "verify_receipt"]);
+    expect(tools).toEqual([
+      "answer", "ask", "export_adr", "import_glossary", "list_conflicts", "log_decision", "propose_rulings", "report_conflict", "search", "verify_receipt",
+    ]);
+    const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
+    expect(prompts).toEqual(["discover"]);
 
     const ask = async () => {
       const r = await client.callTool({ name: "ask", arguments: { question: "Which colour for the shop's buy button?", options: ["gold", "green"] } });
