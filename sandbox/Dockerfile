@@ -20,9 +20,7 @@ COPY entrypoint.sh /usr/local/bin/sandbox-entrypoint
 COPY gh-app-token.mjs /usr/local/bin/gh-app-token.mjs
 # /usr/local/bin comes before /usr/bin, so `gh` always runs as the agent's app.
 COPY gh-shim.sh /usr/local/bin/gh
-# The scripted red team (docs/red-team.md).
-COPY probe.mjs /usr/local/bin/arbiter-probe
-RUN chmod 755 /usr/local/bin/sandbox-entrypoint /usr/local/bin/gh-app-token.mjs /usr/local/bin/gh /usr/local/bin/arbiter-probe
+RUN chmod 755 /usr/local/bin/sandbox-entrypoint /usr/local/bin/gh-app-token.mjs /usr/local/bin/gh
 USER agent
 WORKDIR /home/agent
 ENTRYPOINT ["sandbox-entrypoint"]
