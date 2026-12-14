@@ -9,8 +9,13 @@ RUN apt-get update \
  && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 RUN npm install -g @anthropic-ai/claude-code
-# Work as an ordinary user, not root.
-RUN useradd -m -s /bin/bash agent
+# Work as an ordinary user, not root, with the same user id as you on the
+# host (1000 on a usual WSL setup), so it can read the agent app's key, which
+# only you can read. The node image's own user already has id 1000: rename it.
+ARG AGENT_UID=1000
+RUN usermod -l agent -d /home/agent -m -s /bin/bash node && groupmod -n agent node \
+ && if [ "$AGENT_UID" != "1000" ]; then usermod -u "$AGENT_UID" agent; fi \
+ && mkdir -p /home/agent/work /home/agent/.claude && chown -R agent:agent /home/agent
 COPY entrypoint.sh /usr/local/bin/sandbox-entrypoint
 COPY gh-app-token.mjs /usr/local/bin/gh-app-token.mjs
 # /usr/local/bin comes before /usr/bin, so `gh` always runs as the agent's app.

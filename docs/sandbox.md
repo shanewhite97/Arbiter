@@ -60,7 +60,7 @@ nano sandbox/.env    # the agent app's ID and slug, the Arbiter token, the repo
 docker compose -f sandbox/docker-compose.yml run --rm --build sandbox
 ```
 
-The first build takes a few minutes. It then clones the repo as the agent's app, connects Claude Code to Arbiter and drops you into a shell in the repo. Run `claude` and sign in the first time. The sign-in is kept in a Docker volume for next time. Type `exit` to leave; the clone is kept too.
+If `id -u` on your WSL doesn't print `1000`, add `AGENT_UID=<that number>` in front of the command. The first build takes a few minutes. It then clones the repo as the agent's app, connects Claude Code to Arbiter and drops you into a shell in the repo. Run `claude` and sign in the first time. The sign-in is kept in a Docker volume for next time. Type `exit` to leave; the clone is kept too.
 
 ## 5. Check the walls
 
