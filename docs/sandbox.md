@@ -78,6 +78,8 @@ docker ps                                          # command not found
 
 If any of these behaves differently, stop and tell me before the red team.
 
+The red team itself is `arbiter-probe`, run in the sandbox: see [red-team.md](red-team.md).
+
 ## Starting fresh
 
 To throw away the clone and Claude Code's sign-in:
