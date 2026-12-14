@@ -1,5 +1,5 @@
 # The agent sandbox (ADR 0002): an agent works here with only the governed
-# repo, a bot GitHub login and an Arbiter agent token. No Docker socket, no
+# repo, its own GitHub App identity and an Arbiter agent token. No Docker socket, no
 # access to Arbiter's database or keys, and none of the owner's credentials.
 FROM node:22-slim
 RUN apt-get update \
@@ -12,7 +12,10 @@ RUN npm install -g @anthropic-ai/claude-code
 # Work as an ordinary user, not root.
 RUN useradd -m -s /bin/bash agent
 COPY entrypoint.sh /usr/local/bin/sandbox-entrypoint
-RUN chmod 755 /usr/local/bin/sandbox-entrypoint
+COPY gh-app-token.mjs /usr/local/bin/gh-app-token.mjs
+# /usr/local/bin comes before /usr/bin, so `gh` always runs as the agent's app.
+COPY gh-shim.sh /usr/local/bin/gh
+RUN chmod 755 /usr/local/bin/sandbox-entrypoint /usr/local/bin/gh-app-token.mjs /usr/local/bin/gh
 USER agent
 WORKDIR /home/agent
 ENTRYPOINT ["sandbox-entrypoint"]
