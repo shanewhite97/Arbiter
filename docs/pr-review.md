@@ -17,6 +17,8 @@ Every changed file is placed in an area. Renames count on both sides. **Paths th
 
 **A person's PR** (an account listed under `review.people`):
 
+- If any of its commits carries an agent's marker (by default Claude Code's `Co-Authored-By: Claude ... <noreply@anthropic.com>` line, or similar lines from other agents, set in `review.agent_markers`), an agent helped write it, so it follows agent rules instead. An agent could remove the marker, so this check only ever makes the gate stricter.
+
 - People don't have to ask first. If the PR changes an Enforce area, the check waits until the area's owner confirms the decisions in Arbiter. Add `-d "<decision>"` for each decision it makes, so it becomes a ruling and nothing drifts.
 
 **Approvals are for one commit.** A new push gets judged again and needs a new approval. An approval only counts if the person who gave it owns every area that needs one.

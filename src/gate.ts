@@ -58,7 +58,11 @@ export class Gate {
     // Renames count on both sides, so moving a file out of an area is still a change to it.
     const paths = [...new Set(files.flatMap((f) => (f.previous_path ? [f.path, f.previous_path] : [f.path])))];
     const approvals = await this.approvals(pr);
-    const person = this.personFor(pr.author);
+    const commits = await this.forge.pullCommits(pr.repo, pr.number);
+    const markers = this.config.review.agent_markers.map((m) => new RegExp(m, "im"));
+    const agentMade = commits.some((c) => markers.some((m) => m.test(c.message)));
+    // A person's PR that an agent helped write follows agent rules.
+    const person = agentMade ? null : this.personFor(pr.author);
     const flow = person ? "person" : "agent";
 
     const glass = approvals.find((a) => a.break_glass);
@@ -73,7 +77,7 @@ export class Gate {
 
     const unmatched = this.config.review.unmatched;
     if (flow === "agent") {
-      const receipts = (await this.forge.pullCommits(pr.repo, pr.number)).flatMap((c) => receiptsFromMessage(c.message));
+      const receipts = commits.flatMap((c) => receiptsFromMessage(c.message));
       const r = await this.service.checkChange({ paths, receipts }, `github:${pr.author}`, { unmatched });
       const blocked = r.areas.filter((a) => a.verdict === "block");
       const notes = r.areas.filter((a) => a.verdict === "warn");
@@ -96,7 +100,9 @@ export class Gate {
         state: waiting.length === blocked.length ? "waiting" : "fail", flow, areas: r.areas,
         title: waiting.length === blocked.length ? "Waiting for a person's answer" : `${blocked.length} area(s) changed without asking`,
         summary: [
-          "Changes in Enforce areas need a receipt for an ask in that area, in an `Arbiter-Receipt:` line of a commit message.",
+          agentMade && this.personFor(pr.author)
+            ? "An agent helped write this PR (its commits carry an agent's marker), so it follows agent rules: changes in Enforce areas need a receipt for an ask in that area, in an `Arbiter-Receipt:` line of a commit message."
+            : "Changes in Enforce areas need a receipt for an ask in that area, in an `Arbiter-Receipt:` line of a commit message.",
           "",
           ...blocked.map((a) => `- ${where(a)}: ${a.reason}`),
           ...notes.map((a) => `- ${where(a)}: no ask (Advise, so not blocking)`),
