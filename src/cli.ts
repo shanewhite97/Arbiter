@@ -166,6 +166,11 @@ program
     withService((s, c) => s.confirmAnswer(id, me(c, o.by), { answer: o.answer, why: o.why }))(),
   );
 
+program
+  .command("dismiss <escalation_id>")
+  .description("Drop a question in the inbox without answering it, such as a duplicate or a test")
+  .action((id: string) => withService(async (s) => { await s.dismiss(id); return `Dismissed ${id}.`; })());
+
 const rulings = program.command("rulings").description("Read and change rulings");
 rulings
   .command("list")
