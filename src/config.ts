@@ -93,6 +93,19 @@ const configSchema = z.object({
         .prefault({}),
     })
     .prefault({}),
+  // The drift check: `arbiter drift` reads these files on each governed repo's
+  // branch and reports text that contradicts an active ruling. Uses the review
+  // agent's model and key (review.model).
+  drift: z
+    .object({
+      include: z.array(z.string()).default(["**/*.md"]),
+      exclude: z.array(z.string()).default([]),
+      // Larger files are skipped and listed, rather than cut short.
+      max_file_chars: z.number().int().min(1000).default(150_000),
+      // Rulings sent with each file. Past this, the ones closest to the file's area are kept.
+      max_rulings: z.number().int().min(10).default(400),
+    })
+    .prefault({}),
   default_area: areaSchema.prefault({ name: "general", owner: "human:owner" }),
   areas: z.array(areaSchema).default([]),
 });
