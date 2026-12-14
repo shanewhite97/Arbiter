@@ -77,6 +77,20 @@ const configSchema = z.object({
         "noreply@anthropic\\.com",
         "Generated with \\[?Claude Code",
       ]),
+      // The review agent (ADR 0002): a model reads each PR's diff, lists the
+      // decisions it makes and checks them against asks and rulings. It can
+      // only make the check stricter. Needs an Anthropic API key, from
+      // ANTHROPIC_API_KEY or the file in key_file.
+      model: z
+        .object({
+          enabled: z.boolean().default(false),
+          model: z.string().default("claude-opus-5-5"),
+          effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("high"),
+          key_file: z.string().default(".arbiter/anthropic.key"),
+          // Larger diffs go to a person instead of being cut short.
+          max_diff_chars: z.number().int().min(1000).default(200_000),
+        })
+        .prefault({}),
     })
     .prefault({}),
   default_area: areaSchema.prefault({ name: "general", owner: "human:owner" }),
@@ -96,6 +110,7 @@ export function loadConfig(path = process.env.ARBITER_CONFIG ?? "arbiter.config.
   if (process.env.ARBITER_HOST) config.service.host = process.env.ARBITER_HOST;
   if (process.env.ARBITER_KEY_FILE) config.service.key_file = process.env.ARBITER_KEY_FILE;
   if (process.env.ARBITER_GITHUB_KEY_FILE) config.review.private_key_file = process.env.ARBITER_GITHUB_KEY_FILE;
+  if (process.env.ARBITER_ANTHROPIC_KEY_FILE) config.review.model.key_file = process.env.ARBITER_ANTHROPIC_KEY_FILE;
   if (process.env.ARBITER_EMBEDDER === "hash" || process.env.ARBITER_EMBEDDER === "minilm") {
     config.embedder = process.env.ARBITER_EMBEDDER;
   }

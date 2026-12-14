@@ -14,6 +14,7 @@ export interface PullRequest {
 export interface ChangedFile {
   path: string;
   previous_path?: string; // set for renames: both sides count
+  patch?: string; // the unified diff for this file, when the platform gives one
 }
 
 export interface Commit {
