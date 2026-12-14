@@ -6,7 +6,11 @@ class EndOfInput extends Error {}
 
 const STAKES_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
-/** The owner's review: answers agents passed on first (an agent may be waiting), then open conflicts, then proposals, highest stakes first. */
+/**
+ * The owner's review: answers agents passed on first, then questions waiting
+ * for an answer (agents may be waiting on both), then open conflicts, then
+ * proposals, highest stakes first.
+ */
 export async function review(service: DecisionService, by: string): Promise<void> {
   // Read lines through an iterator so answers typed (or piped) ahead of a prompt aren't lost.
   const rl = createInterface({ input: stdin, output: stdout, terminal: stdin.isTTY });
@@ -17,7 +21,7 @@ export async function review(service: DecisionService, by: string): Promise<void
     if (next.done) throw new EndOfInput();
     return String(next.value).trim();
   };
-  const done = { answers: 0, dismissed: 0, confirmed: 0, edited: 0, rejected: 0, settled: 0, skipped: 0 };
+  const done = { answers: 0, answered: 0, dismissed: 0, confirmed: 0, edited: 0, rejected: 0, settled: 0, skipped: 0 };
   try {
     const relayed = (await service.inbox()).filter((e) => (e as { status: string }).status === "relayed") as {
       id: string; question: string; relayed_answer: string; relayed_why: string; relayed_by: string; area: string;
@@ -35,6 +39,42 @@ export async function review(service: DecisionService, by: string): Promise<void
           const why = await ask(`Why [${e.relayed_why}]: `);
           await service.confirmAnswer(e.id, by, { answer: answer || undefined, why: why || undefined });
           done.answers++;
+        } else if (a === "d") {
+          await service.dismiss(e.id);
+          done.dismissed++;
+        } else if (a === "s") {
+          done.skipped++;
+        } else if (a === "q") {
+          return;
+        } else {
+          continue;
+        }
+        break;
+      }
+      console.log("");
+    }
+
+    const open = (await service.inbox()).filter((e) => (e as { status: string }).status === "open") as {
+      id: string; question: string; options: string[]; area: string; asked_by: string; task: string | null; stakes: string; split?: unknown;
+    }[];
+    if (open.length) console.log(`\n${open.length} question(s) waiting for your answer.\n`);
+    for (const e of open) {
+      console.log(`${e.id} (${e.area}, ${e.stakes} stakes), asked by ${e.asked_by}${e.task ? ` for "${e.task}"` : ""}\n  Q: ${e.question}`);
+      e.options.forEach((o, i) => console.log(`    ${i + 1}. ${o}`));
+      for (;;) {
+        const a = (await ask("[a]nswer  [d]ismiss  [s]kip  [q]uit > ")).toLowerCase();
+        if (a === "a") {
+          let answer = await ask(e.options.length ? "Answer (or option number): " : "Answer: ");
+          const n = Number(answer);
+          if (Number.isInteger(n) && n >= 1 && n <= e.options.length) answer = e.options[n - 1]!;
+          if (!answer) continue;
+          const why = await ask("Why (this is what lets Arbiter answer similar questions later): ");
+          if (why.length < 3) {
+            console.log("A reason is needed.");
+            continue;
+          }
+          await service.answer({ escalation_id: e.id, answer, why }, by);
+          done.answered++;
         } else if (a === "d") {
           await service.dismiss(e.id);
           done.dismissed++;
@@ -100,7 +140,7 @@ export async function review(service: DecisionService, by: string): Promise<void
   } finally {
     rl.close();
     console.log(
-      `\nDone for now: ${done.answers} answer(s) confirmed, ${done.dismissed} dismissed, ${done.settled} conflict(s) settled, ${done.confirmed} confirmed, ${done.edited} edited, ${done.rejected} rejected, ${done.skipped} skipped.`,
+      `\nDone for now: ${done.answered} question(s) answered, ${done.answers} answer(s) confirmed, ${done.dismissed} dismissed, ${done.settled} conflict(s) settled, ${done.confirmed} confirmed, ${done.edited} edited, ${done.rejected} rejected, ${done.skipped} skipped.`,
     );
   }
 }
