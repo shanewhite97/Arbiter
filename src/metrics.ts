@@ -12,8 +12,8 @@ export const MAX_OVERTURN_RATE = 0.1;
 /** A reason shorter than this is counted as skipped: "ok", "yes", "fine". */
 export const THIN_WHY_CHARS = 20;
 export const MAX_THIN_WHY_RATE = 0.1;
-/** An area needs this many asks before its trend means anything. */
-export const MIN_ASKS_FOR_TREND = 6;
+/** An area needs this many asks before its trend means anything: fewer, and a few test or duplicate asks swing it. */
+export const MIN_ASKS_FOR_TREND = 20;
 /** Spot checks needed before the overturn rate counts. */
 export const MIN_SPOT_CHECKS = 10;
 
