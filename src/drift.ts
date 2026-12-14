@@ -232,7 +232,7 @@ export class DriftCheck {
         {
           ruling_id: ruling.id,
           artifact,
-          description: `${path} says "${f.quote.trim()}", but ${ruling.id} decided: ${ruling.answer}. ${f.explanation}`,
+          description: `${path} says "${f.quote.trim()}", but ${ruling.id} decided: ${ruling.answer.trim().replace(/[.!?]+$/, "")}. ${f.explanation}`,
         },
         "arbiter:drift",
         { fingerprint },

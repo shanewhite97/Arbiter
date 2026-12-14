@@ -127,6 +127,22 @@ export const conflictInput = z.object({
 });
 export type ConflictInput = z.input<typeof conflictInput>;
 
+export interface DocUpdate {
+  conflict: string;
+  artifact: string;
+  follow: Ruling | null;
+  note: string | null;
+  settled: string;
+  /** For an agent: an ask already answered by the owner's settlement, and its receipt to cite in the commit. */
+  ask_id?: string;
+  receipt?: string;
+}
+
+/** The repo path in a conflict's artifact, such as "owner/repo:docs/a.md#L4" or "GLOSSARY.md#term". */
+export function artifactPath(artifact: string): string {
+  return artifact.replace(/^[^\s/:]+\/[^\s/:]+:/, "").replace(/#.*$/, "");
+}
+
 export const openQuestionInput = z.object({
   question: z.string().min(3).describe("The undecided question, phrased as an agent would ask it."),
   notes: z.string().optional().describe("What has been considered so far: options, leanings, what it depends on."),
@@ -873,29 +889,75 @@ export class DecisionService {
   /**
    * Docs and code that must change to match a settled conflict, with the
    * ruling each must follow. An agent applies them, then marks each done.
+   *
+   * Settling a conflict this way is the owner's decision about the edit, so an
+   * agent asking for the list gets a receipt for each one: an ask already
+   * answered by that decision. It cites the receipt instead of asking again.
    */
-  async pendingDocUpdates(): Promise<{ conflict: string; artifact: string; follow: Ruling | null; note: string | null; settled: string }[]> {
+  async pendingDocUpdates(forAgent?: string): Promise<DocUpdate[]> {
     const rows = await this.db.query<Conflict & { resolved_at: string }>(
       `SELECT * FROM conflicts
        WHERE status = 'resolved' AND artifact IS NOT NULL AND artifact_updated_at IS NULL
          AND resolution->>'action' IN ('fix_artifact', 'overrule', 'reject_and_fix')
        ORDER BY resolved_at`,
     );
-    const out = [];
+    const out: DocUpdate[] = [];
     for (const c of rows.rows) {
-      const res = c.resolution as { action: string; new_ruling?: string; note?: string | null };
+      const res = c.resolution as { action: string; by?: string; new_ruling?: string; note?: string | null };
       const followId = res.action === "overrule" ? res.new_ruling : res.action === "fix_artifact" ? c.ruling_id : null;
-      out.push({
+      const note = res.action === "reject_and_fix"
+        ? `The doc states something that isn't decided. Remove or soften it so it doesn't read as settled.${res.note ? ` Owner's note: ${res.note}` : ""}`
+        : res.note ?? null;
+      const item: DocUpdate = {
         conflict: c.id,
         artifact: c.artifact!,
         follow: followId ? await this.getRuling(followId) : null,
-        note: res.action === "reject_and_fix"
-          ? `The doc states something that isn't decided. Remove or soften it so it doesn't read as settled.${res.note ? ` Owner's note: ${res.note}` : ""}`
-          : res.note ?? null,
+        note,
         settled: c.resolved_at,
-      });
+      };
+      if (forAgent && !forAgent.startsWith("human:") && res.by?.startsWith("human:")) {
+        Object.assign(item, await this.docUpdateAsk(c, res.action, res.by, followId ?? null, note, forAgent));
+      }
+      out.push(item);
     }
     return out;
+  }
+
+  /** The ask and receipt that let an agent apply a settled doc update without asking again. */
+  private async docUpdateAsk(
+    c: Conflict, action: string, settledBy: string, followId: string | null, note: string | null, agent: string,
+  ): Promise<{ ask_id: string; receipt: string }> {
+    const known = await this.db.query<{ ask_id: string; receipt: string }>(
+      `SELECT d.ask_id, a.receipt FROM doc_update_asks d JOIN asks a ON a.id = d.ask_id WHERE d.conflict_id = $1 AND d.asked_by = $2`,
+      [c.id, agent],
+    );
+    if (known.rows[0]) return known.rows[0];
+    const path = artifactPath(c.artifact!);
+    const area = areaForPath(this.config, path).area;
+    const question = `Update ${path} as settled in conflict ${c.id}?`;
+    const what = action === "reject_and_fix"
+      ? "remove or soften the text so it doesn't read as decided"
+      : `change only what's needed so it follows ${followId}`;
+    const answer = `Yes. ${settledBy} settled ${c.id}: ${what}.${note ? ` Note: ${note}` : ""}`;
+    const askId = newId("ask");
+    const receipt = this.receipt(askId, agent, question, [], "answered", answer, followId, null);
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO asks (id, kind, asked_by, question, options, area, paths, stakes, mode, result, answer, ruling_id, evidence, receipt)
+         VALUES ($1, 'ask', $2, $3, '[]', $4, $5, $6, $7, 'answered', $8, $9, $10, $11)`,
+        [askId, agent, question, area.name, [path], area.stakes, area.mode, answer, followId, JSON.stringify({ doc_update: c.id, settled_by: settledBy }), receipt],
+      );
+      await client.query(`INSERT INTO doc_update_asks (conflict_id, asked_by, ask_id) VALUES ($1, $2, $3)`, [c.id, agent, askId]);
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+    return { ask_id: askId, receipt };
   }
 
   async markDocUpdated(conflictId: string, by: string): Promise<{ ok: true }> {

@@ -175,9 +175,10 @@ export function registerTools(server: McpServer, api: AgentApi): void {
       title: "List docs to bring in line",
       description:
         "Docs and code that must change to match conflicts the owner has settled, each with the ruling to follow. " +
-        "Change only what's needed, show the diff, and call mark_doc_updated for each once it's committed.",
+        "The owner's settlement is the approval: each item comes with a receipt, so don't ask about these edits again. " +
+        "Change only what's needed, cite each receipt in an Arbiter-Receipt: line of the commit, and call mark_doc_updated for each once it's committed.",
       inputSchema: {},
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: false },
     },
     async () => json(await api.pendingDocUpdates()),
   );

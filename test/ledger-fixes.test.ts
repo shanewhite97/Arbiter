@@ -125,4 +125,32 @@ describe("doc updates after conflicts", () => {
     expect((await service.pendingDocUpdates()).map((p) => p.conflict)).toEqual([c2.id]);
     await expect(service.markDocUpdated(c1.id, AGENT)).rejects.toThrow(/No pending doc update/);
   });
+
+  it("gives an agent a receipt for each settled doc update, so it doesn't ask again", async () => {
+    const rule = await service.addRuling({ question: "Which font for UI text?", answer: "pixel-8", why: "Retro look.", area: "ui" }, OWNER);
+    const c = await service.reportConflict(
+      { ruling_id: rule.id, artifact: "o/game:src/ui/fonts.md#L3", description: "The doc still says Comic Sans." }, "arbiter:drift",
+    );
+    await service.resolveConflict(c.id, { action: "fix_artifact", why: "Say pixel-8" }, OWNER);
+
+    expect((await service.pendingDocUpdates())[0]!.receipt).toBeUndefined();
+    expect((await service.pendingDocUpdates(OWNER))[0]!.receipt).toBeUndefined();
+
+    const [item] = await service.pendingDocUpdates(AGENT);
+    expect(item).toMatchObject({ conflict: c.id, follow: { id: rule.id } });
+    const check = await service.verifyReceipt(item!.receipt!);
+    expect(check).toMatchObject({ valid: true, ask: { area: "ui", result: "answered", ruling_id: rule.id, asked_by: AGENT } });
+    expect((check.ask as { answer: string }).answer).toContain(`${OWNER} settled ${c.id}`);
+    expect((await service.pendingDocUpdates(AGENT))[0]!.receipt).toBe(item!.receipt);
+
+    const covered = await service.checkChange({ paths: ["src/ui/fonts.md"] }, AGENT);
+    expect(covered.areas[0]).toMatchObject({ area: "ui", covered_by: [item!.ask_id] });
+  });
+
+  it("gives no receipt for a doc update an agent settled", async () => {
+    const rule = await service.addRuling({ question: "Which font for UI text?", answer: "pixel-8", why: "Retro look.", area: "ui" }, OWNER);
+    const c = await service.reportConflict({ ruling_id: rule.id, artifact: "src/ui/fonts.md", description: "The doc still says Comic Sans." }, AGENT);
+    await service.resolveConflict(c.id, { action: "fix_artifact" }, "agent:other");
+    expect((await service.pendingDocUpdates(AGENT))[0]!.receipt).toBeUndefined();
+  });
 });
