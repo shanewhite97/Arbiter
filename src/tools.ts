@@ -27,7 +27,7 @@ export interface AgentApi {
 }
 
 export const SERVER_INSTRUCTIONS = `Arbiter holds this project's past decisions and answers questions from them.
-Before you make a choice a person might care about (naming, structure, UI, copy, art, balance, behaviour, dependencies), call ask.
+Before you make a choice a person might care about (naming, structure, UI, copy, art, balance, behaviour, dependencies), call ask. Pass the files the choice affects as paths: they decide the area, and the receipt only covers that area.
 If ask returns status "answered", follow the answer and keep the receipt.
 If it returns "needs_person", stop and ask the person in the chat. Only the person can give their answer: they answer in Arbiter, or tell you and you pass it on with answer for them to confirm. Then call get_answer (it can wait) for the answer and receipt. Don't carry on with that choice until it says "answered".
 If you made a choice without asking, call log_decision so it can be reviewed.

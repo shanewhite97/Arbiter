@@ -155,6 +155,13 @@ export function globToRegExp(glob: string): RegExp {
  * area whose paths match any of the given file paths, then the default area.
  */
 export function resolveArea(config: Config, name?: string, paths: string[] = []): Area {
+  // Files decide when they match an area: a guessed area name can't move a
+  // question about src/sim/ into a laxer area. The PR check places files the
+  // same way, so the receipt then covers the files it was asked about.
+  for (const area of config.areas) {
+    const res = area.paths.map(globToRegExp);
+    if (paths.some((p) => res.some((r) => r.test(p.replace(/^\.\//, ""))))) return area;
+  }
   if (name) {
     const found = config.areas.find((a) => a.name === name);
     if (found) return found;
