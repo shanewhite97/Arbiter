@@ -194,6 +194,7 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | `review` | Go through conflicts and proposed rulings: confirm, edit, reject or settle (use `exec -it`) |
 | `rulings reject <id> [-w <why>]` | Turn down a proposal |
 | `conflicts list` / `conflicts resolve <id> --action ...` | Disagreements between rulings, docs and code |
+| `drift [--limit n] [--path <glob>] [--all]` | Check the governed repos' docs against active rulings; contradictions go to the inbox (see [docs/drift.md](docs/drift.md)) |
 | `terms import [file]` / `terms list` | Load a glossary as defined terms (stdin with `exec -T ... < GLOSSARY.md`) |
 | `adr topics` / `adr export --scope <tag>` | Generate an ADR from rulings that share a tag |
 | `discovery-prompt` | Print the discovery scan instructions for an agent |

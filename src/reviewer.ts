@@ -71,7 +71,7 @@ export class ReviewError extends Error {}
 
 const SYSTEM = `You review pull requests for Arbiter, which records a team's decisions and makes coding agents ask before they make them.
 
-You get a PR's diff, the asks it cites (questions an agent asked, with the answers it was given) and the team's active rulings in the areas it touches. List every decision the diff makes: a choice a teammate could reasonably have made differently, such as behaviour, rules, numbers that tune the product, wording users see, structure other code depends on, or dependencies. Leave out pure mechanics such as formatting, renaming a local variable or fixing a typo.
+You get a PR's diff, the asks it cites (questions an agent asked, with the answers it was given) and the team's active rulings in the areas it touches. List every decision the diff makes: a choice a teammate could reasonably have made differently, such as behaviour, rules, numbers that tune the product, wording users see, structure other code depends on, or dependencies. Leave out pure mechanics such as formatting, renaming a local variable or fixing a typo. A doc, comment or config file that states a choice makes a decision too, and if it goes against an active ruling, say so in conflicts_with.
 
 For each decision, say which ask or ruling already settles it (covered_by), using only ids from the lists given. An ask covers a decision only if its question and answer are about that same choice; an ask in the same area about something else does not. Say which active ruling it goes against, if any (conflicts_with). If nothing settles it, covered_by is null. When unsure, say null: a person will look.
 
@@ -121,34 +121,50 @@ export class ClaudeReviewer implements Reviewer {
   }
 
   async review(input: ReviewInput): Promise<ReviewResult> {
-    let response;
-    try {
-      response = await this.client.beta.messages.parse({
-        model: this.settings.model,
-        max_tokens: 16000,
-        system: SYSTEM,
-        output_config: { effort: this.settings.effort, format: betaZodOutputFormat(reviewSchema) },
-        // If the model declines, Anthropic's recommended fallback model answers instead.
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-        messages: [{ role: "user", content: renderReview(input) }],
-      });
-    } catch (e) {
-      if (e instanceof Anthropic.AuthenticationError) throw new ReviewError("the Anthropic API key was refused");
-      if (e instanceof Anthropic.RateLimitError) throw new ReviewError("the Anthropic API is rate limiting; it will retry on the next poll");
-      if (e instanceof Anthropic.APIError) throw new ReviewError(`the Anthropic API returned ${e.status ?? "an error"}`);
-      throw new ReviewError(`couldn't reach the Anthropic API (${(e as Error).message})`);
-    }
-    if (response.stop_reason === "refusal") throw new ReviewError("the model declined to review this diff");
-    if (response.stop_reason === "max_tokens") throw new ReviewError("the review was cut short");
-    const parsed = response.parsed_output;
-    if (!parsed) throw new ReviewError("the model's answer wasn't in the expected form");
-    return { decisions: parsed.decisions, model: response.model };
+    const { parsed, model } = await askClaude(this.client, this.settings, SYSTEM, renderReview(input), reviewSchema, "review this diff");
+    return { decisions: parsed.decisions, model };
   }
 }
 
+/**
+ * One structured call to Claude, with failures turned into ReviewError so
+ * callers send the work to a person instead of guessing.
+ */
+export async function askClaude<T extends z.ZodType>(
+  client: Anthropic,
+  settings: Config["review"]["model"],
+  system: string,
+  content: string,
+  schema: T,
+  task: string,
+): Promise<{ parsed: z.infer<T>; model: string }> {
+  let response;
+  try {
+    response = await client.beta.messages.parse({
+      model: settings.model,
+      max_tokens: 16000,
+      system,
+      output_config: { effort: settings.effort, format: betaZodOutputFormat(schema) },
+      // If the model declines, Anthropic's recommended fallback model answers instead.
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      messages: [{ role: "user", content }],
+    });
+  } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError) throw new ReviewError("the Anthropic API key was refused");
+    if (e instanceof Anthropic.RateLimitError) throw new ReviewError("the Anthropic API is rate limiting; it will retry on the next poll");
+    if (e instanceof Anthropic.APIError) throw new ReviewError(`the Anthropic API returned ${e.status ?? "an error"}`);
+    throw new ReviewError(`couldn't reach the Anthropic API (${(e as Error).message})`);
+  }
+  if (response.stop_reason === "refusal") throw new ReviewError(`the model declined to ${task}`);
+  if (response.stop_reason === "max_tokens") throw new ReviewError("the model's answer was cut short");
+  const parsed = response.parsed_output as z.infer<T> | null;
+  if (!parsed) throw new ReviewError("the model's answer wasn't in the expected form");
+  return { parsed, model: response.model };
+}
+
 /** The API key: ANTHROPIC_API_KEY, else the key file. */
-function readKey(file: string): string | undefined {
+export function readKey(file: string): string | undefined {
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY;
   if (existsSync(file)) return readFileSync(file, "utf8").trim();
   return undefined;

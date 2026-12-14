@@ -761,7 +761,7 @@ export class DecisionService {
     };
   }
 
-  async reportConflict(raw: ConflictInput, reportedBy: string): Promise<Conflict> {
+  async reportConflict(raw: ConflictInput, reportedBy: string, opts: { fingerprint?: string } = {}): Promise<Conflict> {
     const input = conflictInput.parse(raw);
     if (!input.other_id && !input.artifact) throw new HttpError(400, "Give other_id or artifact: what does the ruling conflict with?");
     const ruling = await this.getRuling(input.ruling_id);
@@ -773,9 +773,9 @@ export class DecisionService {
       await client.query("BEGIN");
       const id = await this.nextId(client, "conflict");
       await client.query(
-        `INSERT INTO conflicts (id, ruling_id, other_id, artifact, description, area, owner, reported_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [id, input.ruling_id, input.other_id ?? null, input.artifact ?? null, input.description, area.name, area.owner, reportedBy],
+        `INSERT INTO conflicts (id, ruling_id, other_id, artifact, description, area, owner, reported_by, fingerprint)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [id, input.ruling_id, input.other_id ?? null, input.artifact ?? null, input.description, area.name, area.owner, reportedBy, opts.fingerprint ?? null],
       );
       await client.query("COMMIT");
       return (await this.getConflict(id))!;

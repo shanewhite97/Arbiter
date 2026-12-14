@@ -1,5 +1,6 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { RepoReader } from "./drift.js";
 import type { BranchCommit, ChangedFile, Commit, Forge, Protection, PullRequest, Verdict } from "./forge.js";
 
 const API = "https://api.github.com";
@@ -12,7 +13,7 @@ export function appJwt(appId: number, key: KeyObject, now = Math.floor(Date.now(
 }
 
 /** GitHub, reached as the Arbiter GitHub App with an installation token per repo. */
-export class GitHubForge implements Forge {
+export class GitHubForge implements Forge, RepoReader {
   private readonly key: KeyObject;
   private readonly tokens = new Map<string, { token: string; expires: number }>();
 
@@ -135,5 +136,18 @@ export class GitHubForge implements Forge {
       out.push({ sha: c.sha, pulls: pulls.filter((p) => p.merged_at).map((p) => ({ number: p.number, head_sha: p.head.sha })) });
     }
     return out;
+  }
+  /** Needs the app's Contents: Read permission. */
+  async tree(repo: string, branch: string): Promise<{ path: string; sha: string; size: number }[]> {
+    const t = await this.api<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
+      repo, "GET", `/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+    );
+    if (t.truncated) throw new Error(`${repo} has too many files for one listing; narrow drift.include`);
+    return t.tree.filter((e) => e.type === "blob").map((e) => ({ path: e.path, sha: e.sha, size: e.size ?? 0 }));
+  }
+
+  async blob(repo: string, sha: string): Promise<string> {
+    const b = await this.api<{ content: string; encoding: string }>(repo, "GET", `/repos/${repo}/git/blobs/${sha}`);
+    return b.encoding === "base64" ? Buffer.from(b.content, "base64").toString("utf8") : b.content;
   }
 }

@@ -22,6 +22,7 @@ import { installHooks } from "./install.js";
 import { Gate, approvePr, listAlerts, listPrReviews, resolveAlert } from "./gate.js";
 import { reviewerFromConfig } from "./reviewer.js";
 import { GitHubForge } from "./github.js";
+import { DriftCheck, driftFinderFromConfig, renderDriftReport } from "./drift.js";
 
 async function readInput(file?: string): Promise<string> {
   if (file && file !== "-") return readFileSync(file, "utf8");
@@ -513,6 +514,26 @@ prs
       const r = await approvePr(db, service, ref, me(config, o.by), o.why, { decisions: o.decision, breakGlass: o.breakGlass });
       return `Approved ${r.repo}#${r.number} at ${r.head_sha.slice(0, 12)}${r.rulings.length ? `, recorded ${r.rulings.join(", ")}` : ""}. ` +
         "The check updates on the next poll, or run `arbiter prs check`.";
+    })(),
+  );
+
+program
+  .command("drift")
+  .description("Check the governed repos' docs against active rulings. Each contradiction goes to the inbox as a conflict. Re-runs only read files that changed, or whose rulings changed")
+  .option("--repo <owner/name>", "only this repo")
+  .option("--limit <n>", "check at most n files; the rest wait for the next run", (v: string) => Number.parseInt(v, 10))
+  .option("--path <glob>", "only files matching this glob (repeat for more)", (v: string, a: string[]) => [...a, v], [] as string[])
+  .option("--all", "re-check every file, even unchanged ones")
+  .action((o: { repo?: string; limit?: number; path: string[]; all?: boolean }) =>
+    withGate(async ({ db, service, config }) => {
+      const { app_id, private_key_file, check_name } = config.review;
+      if (!app_id) throw new Error("Set review.app_id in your settings: the drift check reads the repos as the Arbiter GitHub App. See docs/pr-review.md.");
+      if (!existsSync(private_key_file)) throw new Error(`The GitHub App's private key isn't at ${private_key_file}. See docs/pr-review.md.`);
+      const finder = driftFinderFromConfig(config);
+      const reader = GitHubForge.fromFile(app_id, private_key_file, check_name);
+      const check = new DriftCheck(db, service, config, reader, finder, config.review.model.model, (l) => console.log(l));
+      const reports = await check.run({ repo: o.repo, limit: o.limit, only: o.path, all: o.all });
+      return reports.map(renderDriftReport).join("\n\n");
     })(),
   );
 
