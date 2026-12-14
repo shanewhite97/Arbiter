@@ -109,6 +109,27 @@ describe("drift check", () => {
     expect((await drift.run())[0]).toMatchObject({ checked: ["docs/design.md"], known: 1 });
   });
 
+  it("puts a doc update back on the list when it was marked done but the contradiction is still there", async () => {
+    reader.files.set("docs/design.md", DESIGN);
+    finder.answers.set("docs/design.md", [contradiction]);
+    await drift.run();
+    await service.resolveConflict("C-001", { action: "fix_artifact" }, "human:S");
+    await service.markDocUpdated("C-001", "agent:claude-code");
+    expect(await service.pendingDocUpdates()).toEqual([]);
+
+    reader.files.set("docs/design.md", DESIGN + "\nA PR that was closed without merging changed nothing here.\n");
+    const [r] = await drift.run();
+    expect(r).toMatchObject({ conflicts: [], known: 0, reopened: [{ id: "C-001", ruling_id: "D-0001" }] });
+    expect((await service.pendingDocUpdates()).map((u) => u.conflict)).toEqual(["C-001"]);
+
+    // Once the text is really gone, nothing is found and it stays done.
+    await service.markDocUpdated("C-001", "agent:claude-code");
+    reader.files.set("docs/design.md", "# Design\n\nAll UI text uses pixel-8.\n");
+    finder.answers.set("docs/design.md", []);
+    expect((await drift.run())[0]!.reopened).toEqual([]);
+    expect(await service.pendingDocUpdates()).toEqual([]);
+  });
+
   it("resumes: with a limit, files never read go first and the rest wait for the next run", async () => {
     for (const p of ["a.md", "b.md", "c.md"]) reader.files.set(p, `# ${p}`);
     expect((await drift.run({ limit: 2 }))[0]).toMatchObject({ checked: ["a.md", "b.md"], remaining: 1 });
