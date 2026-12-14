@@ -67,6 +67,8 @@ describe("checking a change before an edit", () => {
     expect(waiting).toMatchObject({ verdict: "block", areas: [{ waiting_on: [q.escalation_id] }] });
     expect(waiting.message).toMatch(/Waiting on a person/);
     await service.answer({ escalation_id: q.escalation_id, answer: "No", why: "Too busy." }, AGENT);
+    expect((await service.checkChange({ paths: ["src/ui/shop.ts"] }, AGENT)).verdict).toBe("block");
+    await service.confirmAnswer(q.escalation_id, OWNER);
     expect((await service.checkChange({ paths: ["src/ui/shop.ts"] }, AGENT)).verdict).toBe("allow");
   });
 

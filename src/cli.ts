@@ -104,7 +104,17 @@ program
   .requiredOption("-w, --why <why>")
   .option("--by <human>", "who decided, as human:<name>")
   .action((id: string, o: { answer: string; why: string; by?: string }) =>
-    withService((s, c) => s.answer({ escalation_id: id, answer: o.answer, why: o.why, decided_by: me(c, o.by) }, me(c, o.by)))(),
+    withService((s, c) => s.answer({ escalation_id: id, answer: o.answer, why: o.why }, me(c, o.by)))(),
+  );
+
+program
+  .command("confirm <escalation_id>")
+  .description("Confirm an answer an agent passed on for you. Give -a or -w to correct it first.")
+  .option("-a, --answer <answer>", "the answer, if the agent got it wrong")
+  .option("-w, --why <why>", "the reason, if the agent got it wrong")
+  .option("--by <human>", "who decided, as human:<name>")
+  .action((id: string, o: { answer?: string; why?: string; by?: string }) =>
+    withService((s, c) => s.confirmAnswer(id, me(c, o.by), { answer: o.answer, why: o.why }))(),
   );
 
 const rulings = program.command("rulings").description("Read and change rulings");
@@ -295,6 +305,7 @@ program
     registerTools(server, {
       ask: (i) => call("POST", "/v1/ask", i),
       answer: (i) => call("POST", "/v1/answer", i),
+      getAnswer: (id, wait) => call("GET", `/v1/escalations/${encodeURIComponent(id)}?wait=${wait ?? 0}`),
       logDecision: (i) => call("POST", "/v1/log", i),
       search: (q) => call("GET", `/v1/search?q=${encodeURIComponent(q)}`),
       verifyReceipt: (r) => call("POST", "/v1/verify", { receipt: r }),

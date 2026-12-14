@@ -10,6 +10,7 @@ import { z } from "zod";
 export interface AgentApi {
   ask(input: unknown): Promise<unknown>;
   answer(input: unknown): Promise<unknown>;
+  getAnswer(escalationId: string, waitSeconds?: number): Promise<unknown>;
   logDecision(input: unknown): Promise<unknown>;
   search(query: string): Promise<unknown>;
   verifyReceipt(receipt: string): Promise<unknown>;
@@ -28,7 +29,7 @@ export interface AgentApi {
 export const SERVER_INSTRUCTIONS = `Arbiter holds this project's past decisions and answers questions from them.
 Before you make a choice a person might care about (naming, structure, UI, copy, art, balance, behaviour, dependencies), call ask.
 If ask returns status "answered", follow the answer and keep the receipt.
-If it returns "needs_person", stop, ask the person in the chat, then record their answer and reason with answer.
+If it returns "needs_person", stop and ask the person in the chat. Only the person can give their answer: they answer in Arbiter, or tell you and you pass it on with answer for them to confirm. Then call get_answer (it can wait) for the answer and receipt. Don't carry on with that choice until it says "answered".
 If you made a choice without asking, call log_decision so it can be reviewed.
 When you commit, add one "Arbiter-Receipt: <receipt>" trailer per receipt that covers the change. In Enforce areas, edits and commits are blocked until you have asked.
 When you hand in work, list the receipts you were given.
@@ -54,12 +55,27 @@ export function registerTools(server: McpServer, api: AgentApi): void {
   server.registerTool(
     "answer",
     {
-      title: "Record a person's answer",
+      title: "Pass on a person's answer",
       description:
-        "Record the answer a person gave to a needs_person question, with their reason. Use only the person's own answer, never your own guess.",
+        "Pass on the answer a person gave you in the chat to a needs_person question, with their reason. Use only the person's own answer, never your own guess. " +
+        "It doesn't count until the person confirms it in Arbiter: then call get_answer for the receipt.",
       inputSchema: answerInput.shape,
     },
     async (args) => json(await api.answer(args)),
+  );
+  server.registerTool(
+    "get_answer",
+    {
+      title: "Check on a question waiting for a person",
+      description:
+        "Check a needs_person question by its escalation_id. Returns \"answered\" with the answer and your receipt once a person has answered or confirmed it, " +
+        "otherwise \"waiting\" or \"awaiting_confirmation\". Set wait_seconds (up to 50) to wait for the answer; call again if it is still waiting.",
+      inputSchema: {
+        escalation_id: z.string().describe("The escalation_id that ask returned."),
+        wait_seconds: z.number().int().min(0).max(50).default(0).describe("How long to wait for an answer before returning."),
+      },
+    },
+    async (args) => json(await api.getAnswer(args.escalation_id, args.wait_seconds)),
   );
   server.registerTool(
     "log_decision",

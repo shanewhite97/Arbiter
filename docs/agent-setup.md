@@ -51,7 +51,7 @@ Run this in the game repo, first in Claude Code and then in `agy`. It changes no
 
    > Use the Arbiter ask tool to decide: which font should item prices in the shop use? Options: pixel-8, body-sans. Don't change any files.
 
-   Arbiter has no rulings yet, so the agent should come back with `needs_person` and ask you. Answer with a reason, such as "pixel-8, because all UI text uses it for the retro look". The agent should then call `answer` and say it recorded a ruling.
+   Arbiter has no rulings yet, so the agent should come back with `needs_person` and ask you. Answer with a reason, such as "pixel-8, because all UI text uses it for the retro look". The agent passes it on with `answer`, which waits for you to confirm it, because only you can give your answer. Confirm it in a terminal with `docker compose exec arbiter node dist/cli.js confirm <escalation_id>` (or answer there directly with `answer <escalation_id> -a ... -w ...`). The agent then calls `get_answer` and gets the receipt.
 
 2. In `agy`, give the same prompt. This time it should get `answered`, with pixel-8, your reason and a receipt, and not ask you.
 
@@ -75,7 +75,7 @@ This is the soft level of force: a rules file plus the tools. For the hard level
 Before you make a choice I might care about (naming, structure, UI, copy, art, balance, behaviour, new dependencies), call Arbiter's `ask` tool with the question, the options and the files it affects. One choice per ask.
 
 - "answered": follow the answer, and note the receipt.
-- "needs_person": stop and ask me in this chat, show me what past rulings said, and ask for my reason. Then call `answer` with my answer and reason, and follow it.
+- "needs_person": stop and ask me in this chat, show me what past rulings said, and ask for my reason. Pass my answer on with `answer`, tell me to confirm it in Arbiter, then wait with `get_answer` until it says "answered", and follow it.
 - If you made a choice without asking, call `log_decision`.
 - When you commit, add an `Arbiter-Receipt: <receipt>` trailer for each receipt that covers the change.
 

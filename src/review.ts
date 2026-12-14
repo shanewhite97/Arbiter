@@ -6,7 +6,7 @@ class EndOfInput extends Error {}
 
 const STAKES_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
-/** The owner's review: open conflicts first, then proposals, highest stakes first. */
+/** The owner's review: answers agents passed on first (an agent may be waiting), then open conflicts, then proposals, highest stakes first. */
 export async function review(service: DecisionService, by: string): Promise<void> {
   // Read lines through an iterator so answers typed (or piped) ahead of a prompt aren't lost.
   const rl = createInterface({ input: stdin, output: stdout, terminal: stdin.isTTY });
@@ -17,8 +17,38 @@ export async function review(service: DecisionService, by: string): Promise<void
     if (next.done) throw new EndOfInput();
     return String(next.value).trim();
   };
-  const done = { confirmed: 0, edited: 0, rejected: 0, settled: 0, skipped: 0 };
+  const done = { answers: 0, confirmed: 0, edited: 0, rejected: 0, settled: 0, skipped: 0 };
   try {
+    const relayed = (await service.inbox()).filter((e) => (e as { status: string }).status === "relayed") as {
+      id: string; question: string; relayed_answer: string; relayed_why: string; relayed_by: string; area: string;
+    }[];
+    if (relayed.length) console.log(`\n${relayed.length} answer(s) passed on by agents, waiting for you to confirm.\n`);
+    for (const e of relayed) {
+      console.log(`${e.id} (${e.area}), passed on by ${e.relayed_by}\n  Q: ${e.question}\n  Answer: ${e.relayed_answer}\n  Why: ${e.relayed_why}`);
+      for (;;) {
+        const a = (await ask("[c]onfirm  [e]dit  [d]ismiss  [s]kip  [q]uit > ")).toLowerCase();
+        if (a === "c") {
+          await service.confirmAnswer(e.id, by);
+          done.answers++;
+        } else if (a === "e") {
+          const answer = await ask(`Answer [${e.relayed_answer}]: `);
+          const why = await ask(`Why [${e.relayed_why}]: `);
+          await service.confirmAnswer(e.id, by, { answer: answer || undefined, why: why || undefined });
+          done.answers++;
+        } else if (a === "d") {
+          await service.dismiss(e.id);
+        } else if (a === "s") {
+          done.skipped++;
+        } else if (a === "q") {
+          return;
+        } else {
+          continue;
+        }
+        break;
+      }
+      console.log("");
+    }
+
     const conflicts = await service.listConflicts("open");
     const proposals = (await service.listRulings({ status: "proposed", limit: 1000 })).sort(
       (a, b) => (STAKES_ORDER[a.stakes] ?? 9) - (STAKES_ORDER[b.stakes] ?? 9) || a.id.localeCompare(b.id),
@@ -69,7 +99,7 @@ export async function review(service: DecisionService, by: string): Promise<void
   } finally {
     rl.close();
     console.log(
-      `\nDone for now: ${done.settled} conflict(s) settled, ${done.confirmed} confirmed, ${done.edited} edited, ${done.rejected} rejected, ${done.skipped} skipped.`,
+      `\nDone for now: ${done.answers} answer(s) confirmed, ${done.settled} conflict(s) settled, ${done.confirmed} confirmed, ${done.edited} edited, ${done.rejected} rejected, ${done.skipped} skipped.`,
     );
   }
 }

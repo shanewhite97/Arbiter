@@ -87,7 +87,7 @@ describe("MCP endpoint", () => {
     );
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(tools).toEqual([
-      "answer", "ask", "export_adr", "get_ruling", "import_glossary", "list_conflicts", "list_open_questions", "log_decision",
+      "answer", "ask", "export_adr", "get_answer", "get_ruling", "import_glossary", "list_conflicts", "list_open_questions", "log_decision",
       "mark_doc_updated", "pending_doc_updates", "propose_rulings", "record_open_question", "report_conflict", "search", "verify_receipt",
     ]);
     const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
@@ -99,7 +99,12 @@ describe("MCP endpoint", () => {
     };
     const first = await ask();
     expect(first.status).toBe("needs_person");
-    await client.callTool({ name: "answer", arguments: { escalation_id: first.escalation_id, answer: "gold", why: "Gold means spending everywhere in the game." } });
+    const relayed = await client.callTool({ name: "answer", arguments: { escalation_id: first.escalation_id, answer: "gold", why: "Gold means spending everywhere in the game." } });
+    expect(JSON.parse((relayed.content as { text: string }[])[0]!.text)).toMatchObject({ status: "awaiting_confirmation" });
+    expect((await post(`/v1/escalations/${first.escalation_id}/confirm`, agentToken, {})).status).toBe(403);
+    expect((await post(`/v1/escalations/${first.escalation_id}/confirm`, humanToken, {})).status).toBe(200);
+    const got = await client.callTool({ name: "get_answer", arguments: { escalation_id: first.escalation_id } });
+    expect(JSON.parse((got.content as { text: string }[])[0]!.text)).toMatchObject({ status: "answered", answer: "gold", answered_by: "human:S" });
     const second = await ask();
     expect(second).toMatchObject({ status: "answered", answer: "gold" });
     await client.close();
