@@ -122,6 +122,12 @@ PW=$(openssl rand -hex 24) && sed "s/change-me/$PW/g" .env.example > .env
 
 Open `arbiter.config.yaml` and set your owner name (`human:<you>`) and the areas. The current areas are placeholders.
 
+Create the folder for Arbiter's local secrets (the hook token and, later, the GitHub App key), readable by you only:
+
+```bash
+mkdir -p ~/.config/arbiter && chmod 700 ~/.config/arbiter
+```
+
 ### 7. Start Arbiter
 
 ```bash
@@ -192,6 +198,9 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | `adr topics` / `adr export --scope <tag>` | Generate an ADR from rulings that share a tag |
 | `discovery-prompt` | Print the discovery scan instructions for an agent |
 | `token add <agent:name or human:name>` | Create an access token |
+| `prs list` / `prs check` | PRs Arbiter is reviewing, and judge them now (see [docs/pr-review.md](docs/pr-review.md)) |
+| `prs approve <owner/repo#n> -w <why> [-d <decision>]... [--break-glass]` | Approve a PR at its latest commit; each `-d` becomes a ruling |
+| `posture` / `alerts` / `alerts resolve <id>` | Check the gate is in place, and see what got past it |
 | `hooks install --repo <path>` | Turn on enforcement in a governed repo (run outside Docker; see [docs/enforcement.md](docs/enforcement.md)) |
 | `check-receipts [range]` | List commits that changed governed areas without a receipt (run in the governed repo) |
 

@@ -19,6 +19,8 @@ import {
   readToken, receiptsFromMessage, relativePaths, repoRoot, stagedFiles,
 } from "./enforce.js";
 import { installHooks } from "./install.js";
+import { Gate, approvePr, listAlerts, listPrReviews, resolveAlert } from "./gate.js";
+import { GitHubForge } from "./github.js";
 
 async function readInput(file?: string): Promise<string> {
   if (file && file !== "-") return readFileSync(file, "utf8");
@@ -53,6 +55,27 @@ function withService(fn: (s: DecisionService, config: Config) => Promise<unknown
   };
 }
 
+/** Like withService, with the database and the PR gate as well. */
+function withGate(fn: (x: { service: DecisionService; config: Config; db: Db; gate: () => Gate }) => Promise<unknown>) {
+  return async () => {
+    const { db, service, config } = await open();
+    const gate = () => makeGate(db, service, config);
+    try {
+      const out = await fn({ service, config, db, gate });
+      if (out !== undefined) console.log(typeof out === "string" ? out : JSON.stringify(out, null, 2));
+    } finally {
+      await db.end();
+    }
+  };
+}
+
+function makeGate(db: Db, service: DecisionService, config: Config): Gate {
+  const { app_id, private_key_file, check_name } = config.review;
+  if (!app_id) throw new Error("Set review.app_id in arbiter.config.yaml to turn on PR review. See docs/pr-review.md.");
+  if (!existsSync(private_key_file)) throw new Error(`The GitHub App's private key isn't at ${private_key_file}. See docs/pr-review.md.`);
+  return new Gate(db, service, config, GitHubForge.fromFile(app_id, private_key_file, check_name), (l) => console.log(l));
+}
+
 function me(config: Config, by?: string): string {
   return by ?? process.env.ARBITER_USER ?? config.default_area.owner;
 }
@@ -77,6 +100,29 @@ program
     app.listen(config.service.port, config.service.host, () => {
       console.log(`Arbiter listening on http://${config.service.host}:${config.service.port} (MCP at /mcp, embedder: ${config.embedder})`);
     });
+    if (config.review.app_id && config.review.repos.length) {
+      const gate = makeGate(db, service, config);
+      // One run at a time, so a slow poll never overlaps the next.
+      const every = (ms: number, job: () => Promise<unknown>) => {
+        let busy = false;
+        const run = async () => {
+          if (busy) return;
+          busy = true;
+          try {
+            await job();
+          } catch (e) {
+            console.error(`Arbiter: ${(e as Error).message}`);
+          } finally {
+            busy = false;
+          }
+        };
+        void run();
+        setInterval(run, ms);
+      };
+      every(config.review.poll_seconds * 1000, () => gate.poll());
+      every(config.review.posture_minutes * 60_000, () => gate.posture());
+      console.log(`Reviewing PRs in ${config.review.repos.map((r) => r.name).join(", ")} every ${config.review.poll_seconds}s`);
+    }
   });
 
 const token = program.command("token").description("Manage access tokens");
@@ -442,6 +488,50 @@ hooks
       }
     }
   });
+
+// --- PR review (ADR 0002) ---------------------------------------------------
+
+const prs = program.command("prs").description("PRs Arbiter is reviewing in the governed repos");
+prs
+  .command("list")
+  .description("The latest verdict for each PR Arbiter has judged")
+  .action(withGate(({ db }) => listPrReviews(db)));
+prs
+  .command("check")
+  .description("Judge every open PR now and post the check (the service also does this on a timer)")
+  .action(withGate(({ gate }) => gate().poll()));
+prs
+  .command("approve <pr>")
+  .description("Approve a PR (owner/repo#number) at the commit Arbiter last judged. A new push needs a new approval.")
+  .requiredOption("-w, --why <why>", "why you approve it")
+  .option("-d, --decision <text>", "a decision the PR makes, recorded as a ruling (repeat for each)", (v: string, a: string[]) => [...a, v], [] as string[])
+  .option("--break-glass", "emergency: pass the check whatever it changes. Recorded and raised as an alert to review")
+  .option("--by <human>", "who approves, as human:<name>")
+  .action((ref: string, o: { why: string; decision: string[]; breakGlass?: boolean; by?: string }) =>
+    withGate(async ({ db, service, config }) => {
+      const r = await approvePr(db, service, ref, me(config, o.by), o.why, { decisions: o.decision, breakGlass: o.breakGlass });
+      return `Approved ${r.repo}#${r.number} at ${r.head_sha.slice(0, 12)}${r.rulings.length ? `, recorded ${r.rulings.join(", ")}` : ""}. ` +
+        "The check updates on the next poll, or run `arbiter prs check`.";
+    })(),
+  );
+
+program
+  .command("posture")
+  .description("Check the gate is in place on each governed repo: the ruleset, the pinned check, and nothing merged without a pass")
+  .action(withGate(({ gate }) => gate().posture()));
+
+const alerts = program.command("alerts").description("Problems with the gate: protection missing, or changes that got past it");
+alerts
+  .command("list", { isDefault: true })
+  .option("--all", "include resolved alerts")
+  .action((o: { all?: boolean }) => withGate(({ db }) => listAlerts(db, o.all))());
+alerts
+  .command("resolve <id>")
+  .option("--by <human>")
+  .action((id: string, o: { by?: string }) => withGate(async ({ db, config }) => {
+    await resolveAlert(db, Number(id), me(config, o.by));
+    return `Resolved alert ${id}.`;
+  })());
 
 program.parseAsync().catch((e) => {
   console.error(e instanceof Error ? e.message : e);

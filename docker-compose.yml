@@ -26,11 +26,15 @@ services:
       ARBITER_HOST: 0.0.0.0
       ARBITER_CONFIG: /config/arbiter.config.yaml
       ARBITER_KEY_FILE: /data/receipt-key.pem
+      # The GitHub App's private key for PR review (docs/pr-review.md). Kept outside every repo.
+      ARBITER_GITHUB_KEY_FILE: /run/arbiter/github-app.pem
     ports:
       - "127.0.0.1:7300:7300"
     volumes:
       - ./arbiter.config.yaml:/config/arbiter.config.yaml:ro
       - arbiterdata:/data
+      # Create it first (mkdir -p ~/.config/arbiter) so Docker doesn't make it as root.
+      - ${HOME}/.config/arbiter:/run/arbiter:ro
 
 volumes:
   pgdata:
