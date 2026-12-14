@@ -1,4 +1,6 @@
-# Arbiter settings. Every value here is a starting point to tune.
+# Arbiter settings: the template. Copy it to ~/.config/arbiter/arbiter.config.yaml
+# and edit that copy; Arbiter reads it first, so a git pull never overwrites your settings.
+# Every value here is a starting point to tune.
 
 service:
   port: 7300
