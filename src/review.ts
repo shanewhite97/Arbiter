@@ -17,7 +17,7 @@ export async function review(service: DecisionService, by: string): Promise<void
     if (next.done) throw new EndOfInput();
     return String(next.value).trim();
   };
-  const done = { answers: 0, confirmed: 0, edited: 0, rejected: 0, settled: 0, skipped: 0 };
+  const done = { answers: 0, dismissed: 0, confirmed: 0, edited: 0, rejected: 0, settled: 0, skipped: 0 };
   try {
     const relayed = (await service.inbox()).filter((e) => (e as { status: string }).status === "relayed") as {
       id: string; question: string; relayed_answer: string; relayed_why: string; relayed_by: string; area: string;
@@ -37,6 +37,7 @@ export async function review(service: DecisionService, by: string): Promise<void
           done.answers++;
         } else if (a === "d") {
           await service.dismiss(e.id);
+          done.dismissed++;
         } else if (a === "s") {
           done.skipped++;
         } else if (a === "q") {
@@ -99,7 +100,7 @@ export async function review(service: DecisionService, by: string): Promise<void
   } finally {
     rl.close();
     console.log(
-      `\nDone for now: ${done.answers} answer(s) confirmed, ${done.settled} conflict(s) settled, ${done.confirmed} confirmed, ${done.edited} edited, ${done.rejected} rejected, ${done.skipped} skipped.`,
+      `\nDone for now: ${done.answers} answer(s) confirmed, ${done.dismissed} dismissed, ${done.settled} conflict(s) settled, ${done.confirmed} confirmed, ${done.edited} edited, ${done.rejected} rejected, ${done.skipped} skipped.`,
     );
   }
 }
