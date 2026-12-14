@@ -2,7 +2,11 @@
 # then: docker compose -f sandbox/docker-compose.yml run --rm sandbox
 services:
   sandbox:
-    build: .
+    build:
+      context: .
+      args:
+        # Your user id on the host; run `id -u` to check. 1000 on a usual WSL setup.
+        AGENT_UID: ${AGENT_UID:-1000}
     env_file: .env
     # Only the agents network: Arbiter's API is reachable as arbiter:7300,
     # the database is not.
