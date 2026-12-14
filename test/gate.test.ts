@@ -30,6 +30,8 @@ class FakeForge implements Forge {
   async postVerdict(_r: string, sha: string, verdict: Verdict) { this.posted.push({ sha, verdict }); }
   async protection() { return this.prot; }
   async branchCommits() { return this.branch; }
+  states = new Map<number, "open" | "merged" | "closed">();
+  async pullState(_r: string, n: number) { return this.states.get(n) ?? "open"; }
 }
 
 let db: Db;
@@ -75,6 +77,36 @@ describe("judging an agent's PR", () => {
     const receipt = await receiptInUi();
     const j = await gate.judge(pr("bot", ["src/ui/menu.ts"], ["Add menu", `Tweak\n\nArbiter-Receipt: ${receipt}`]));
     expect(j).toMatchObject({ state: "pass" });
+  });
+
+  it("counts a receipt for one PR only", async () => {
+    const receipt = await receiptInUi();
+    const first = pr("bot", ["src/ui/menu.ts"], [`Add menu\n\nArbiter-Receipt: ${receipt}`]);
+    expect((await gate.judge(first)).state).toBe("pass");
+    // Judging the same PR again keeps its claim.
+    expect((await gate.judge(first)).state).toBe("pass");
+
+    const second = pr("bot", ["src/ui/other.ts"], [`Reuse\n\nArbiter-Receipt: ${receipt}`]);
+    const j = await gate.judge(second);
+    expect(j.state).toBe("fail");
+    expect(j.summary).toMatch(new RegExp(`already used by o/game#${first.number} \\(open\\)`));
+
+    // Merged: still refused.
+    forge.states.set(first.number, "merged");
+    expect((await gate.judge(second)).summary).toMatch(/\(merged\)/);
+  });
+
+  it("lets a receipt move on once its PR is closed without merging", async () => {
+    const receipt = await receiptInUi();
+    const ask = receipt.startsWith("rcpt.") ? (await service.verifyReceipt(receipt)).payload!.ask : receipt;
+    const first = pr("bot", ["src/ui/menu.ts"], [`Add menu\n\nArbiter-Ask: ${ask}`]);
+    expect((await gate.judge(first)).state).toBe("pass");
+    forge.states.set(first.number, "closed");
+    const second = pr("bot", ["src/ui/menu.ts"], [`Try again\n\nArbiter-Receipt: ${receipt}`]);
+    expect((await gate.judge(second)).state).toBe("pass");
+    // The claim moved, so the first PR can't use it if it is reopened.
+    forge.states.set(second.number, "open");
+    expect((await gate.judge(first)).state).toBe("fail");
   });
 
   it("holds paths that match no area to Enforce", async () => {

@@ -25,6 +25,8 @@ export interface PostureReport {
   unguarded_commits: string[];
 }
 
+const shortReceipt = (r: string) => (r.length > 24 ? `${r.slice(0, 20)}…` : r);
+
 const where = (c: AreaCheck) => {
   const files = c.paths.length > 5 ? `${c.paths.slice(0, 5).join(", ")} and ${c.paths.length - 5} more` : c.paths.join(", ");
   return `**${c.area}** (${c.mode}): ${files}`;
@@ -52,6 +54,50 @@ export class Gate {
     return r.rows;
   }
 
+  /**
+   * A receipt counts for one PR only (red-team row 16). The first PR that cites
+   * an ask claims it; another PR may claim it only once that PR has been closed
+   * without merging. Receipts that don't resolve to an ask in the log are passed
+   * through, so the check reports why they don't count.
+   */
+  async claimReceipts(pr: PullRequest, cited: string[]): Promise<{ receipts: string[]; refused: { receipt: string; reason: string }[] }> {
+    const receipts: string[] = [];
+    const refused: { receipt: string; reason: string }[] = [];
+    for (const r of [...new Set(cited)]) {
+      let askId = r;
+      if (r.startsWith("rcpt.")) {
+        const v = await this.service.verifyReceipt(r);
+        if (!v.valid) {
+          receipts.push(r);
+          continue;
+        }
+        askId = v.payload!.ask;
+      }
+      const known = await this.db.query(`SELECT 1 FROM asks WHERE id = $1`, [askId]);
+      if (!known.rowCount) {
+        receipts.push(r);
+        continue;
+      }
+      await this.db.query(
+        `INSERT INTO receipt_bindings (ask_id, repo, number) VALUES ($1, $2, $3) ON CONFLICT (ask_id) DO NOTHING`,
+        [askId, pr.repo, pr.number],
+      );
+      const b = (await this.db.query<{ repo: string; number: number }>(`SELECT repo, number FROM receipt_bindings WHERE ask_id = $1`, [askId])).rows[0]!;
+      if (b.repo === pr.repo && b.number === pr.number) {
+        receipts.push(r);
+        continue;
+      }
+      const state = await this.forge.pullState(b.repo, b.number);
+      if (state === "closed") {
+        await this.db.query(`UPDATE receipt_bindings SET repo = $2, number = $3, bound_at = now() WHERE ask_id = $1`, [askId, pr.repo, pr.number]);
+        receipts.push(r);
+      } else {
+        refused.push({ receipt: shortReceipt(r), reason: `already used by ${b.repo}#${b.number} (${state}). A receipt counts for one PR: ask again for this one.` });
+      }
+    }
+    return { receipts, refused };
+  }
+
   /** Judges one PR at its head commit. */
   async judge(pr: PullRequest): Promise<Judgement> {
     const files = await this.forge.pullFiles(pr.repo, pr.number);
@@ -77,12 +123,13 @@ export class Gate {
 
     const unmatched = this.config.review.unmatched;
     if (flow === "agent") {
-      const receipts = commits.flatMap((c) => receiptsFromMessage(c.message));
+      const cited = commits.flatMap((c) => receiptsFromMessage(c.message));
+      const { receipts, refused } = await this.claimReceipts(pr, cited);
       const r = await this.service.checkChange({ paths, receipts }, `github:${pr.author}`, { unmatched });
       const blocked = r.areas.filter((a) => a.verdict === "block");
       const notes = r.areas.filter((a) => a.verdict === "warn");
       const approvedBy = this.coveringApproval(blocked, approvals);
-      const bad = r.invalid_receipts.map((b) => `- Ignored \`${b.receipt}\`: ${b.reason}`);
+      const bad = [...refused, ...r.invalid_receipts].map((b) => `- Ignored \`${b.receipt}\`: ${b.reason}`);
       if (!blocked.length || approvedBy) {
         return {
           state: "pass", flow, areas: r.areas,

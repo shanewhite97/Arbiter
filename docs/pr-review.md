@@ -10,7 +10,7 @@ Every changed file is placed in an area. Renames count on both sides. **Paths th
 
 **An agent's PR** (any GitHub account not listed under `review.people`):
 
-- An Enforce area needs a receipt for an ask in that area, in an `Arbiter-Receipt:` (or `Arbiter-Ask:`) line in one of the PR's commit messages. The ask must have been answered by Arbiter, or by a person (an answer an agent passed on counts only once the person confirms it).
+- An Enforce area needs a receipt for an ask in that area, in an `Arbiter-Receipt:` (or `Arbiter-Ask:`) line in one of the PR's commit messages. The ask must have been answered by Arbiter, or by a person (an answer an agent passed on counts only once the person confirms it). A receipt counts for one PR only: the first PR that cites it claims it, and another PR can use it only once that PR is closed without merging. To reuse a decision in a new PR, the agent asks again; a settled question is answered at once from its ruling, with a fresh receipt.
 - If an ask is still waiting for a person, the check shows **in progress** until they answer.
 - Otherwise the check **fails**, listing the areas and files. The owner can approve the PR in Arbiter instead.
 - Advise areas are listed but never block.
@@ -81,6 +81,6 @@ Then run `arbiter posture`. It should report no problems.
 ## Limits in the POC
 
 - **Who is a person:** Arbiter decides from the GitHub account that opened the PR. If an agent pushes to a person's PR, the person flow still applies, but the person confirms the decisions themselves. Agents get their own GitHub identity in the isolation step.
-- **Coverage is per area:** one receipt in an area covers any change in it. Matching the diff against what was asked comes with the review agent.
+- **Coverage is per area:** one receipt in an area covers any change in it within that PR. Matching the diff against what was asked comes with the review agent.
 - **Bypass actors:** GitHub may only show a ruleset's bypass list to admins. If the app can't see it, Arbiter can't tell you if someone was added. Keep the bypass list empty.
 - **Arbiter must be running.** While your PC is off, checks stay as they were, and new PRs wait.

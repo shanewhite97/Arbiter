@@ -31,7 +31,7 @@ Before you make a choice a person might care about (naming, structure, UI, copy,
 If ask returns status "answered", follow the answer and keep the receipt.
 If it returns "needs_person", stop and ask the person in the chat. Only the person can give their answer: they answer in Arbiter, or tell you and you pass it on with answer for them to confirm. Then call get_answer (it can wait) for the answer and receipt. Don't carry on with that choice until it says "answered".
 If you made a choice without asking, call log_decision so it can be reviewed.
-When you commit, add one "Arbiter-Receipt: <receipt>" trailer per receipt that covers the change. In Enforce areas, edits and commits are blocked until you have asked.
+When you commit, add one "Arbiter-Receipt: <receipt>" trailer per receipt that covers the change. In Enforce areas, edits and commits are blocked until you have asked. A receipt counts for one PR only: for a new PR, ask again (a settled question is answered at once from its ruling, with a fresh receipt).
 When you hand in work, list the receipts you were given.
 When you record an answer or a decision, fill its context: the options weighed and why, the constraints, the consequences.`;
 
