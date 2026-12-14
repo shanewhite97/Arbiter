@@ -30,18 +30,18 @@ describe("metrics", () => {
     const first = (await askFont()) as NeedsPerson;
     expect(first.status).toBe("needs_person");
     await service.answer({ escalation_id: first.escalation_id, answer: "pixel-8", why: "All UI text uses pixel-8 for the retro look." }, OWNER);
-    for (let i = 0; i < 5; i++) expect((await askFont()).status).toBe("answered");
+    for (let i = 0; i < 19; i++) expect((await askFont()).status).toBe("answered");
 
     const m = await metrics(db);
-    expect(m.asks).toMatchObject({ total: 6, answered_by_arbiter: 5, to_people: 1 });
-    expect(m.asks.by_area).toEqual([{ area: "ui", asks: 6, to_people: 1, ask_rate: 1 / 6, earlier: 1 / 3, recent: 0 }]);
-    expect(m.answers).toMatchObject({ total: 5, checked: 0, unchecked: 5, overturn_rate: null });
+    expect(m.asks).toMatchObject({ total: 20, answered_by_arbiter: 19, to_people: 1 });
+    expect(m.asks.by_area).toEqual([{ area: "ui", asks: 20, to_people: 1, ask_rate: 1 / 20, earlier: 1 / 10, recent: 0 }]);
+    expect(m.answers).toMatchObject({ total: 19, checked: 0, unchecked: 19, overturn_rate: null });
 
     const [a, b] = await uncheckedAnswers(db, 10);
     await service.confirm(a!.id, OWNER);
     await service.overrule(b!.id, "numeric-mono", "Prices need aligned digits.", OWNER);
-    expect((await metrics(db)).answers).toMatchObject({ total: 5, checked: 2, kept: 1, overturned: 1, unchecked: 3, overturn_rate: 0.5 });
-    expect(await uncheckedAnswers(db, 10)).toHaveLength(3);
+    expect((await metrics(db)).answers).toMatchObject({ total: 19, checked: 2, kept: 1, overturned: 1, unchecked: 17, overturn_rate: 0.5 });
+    expect(await uncheckedAnswers(db, 100)).toHaveLength(17);
   });
 
   it("leaves doc-update asks out of the ask rate", async () => {
