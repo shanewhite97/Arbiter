@@ -123,6 +123,16 @@ describe("rulings", () => {
     await service.answer({ escalation_id: r.escalation_id, answer: "pixel-8", why: "Retro look." }, "human:S");
     await expect(service.answer({ escalation_id: r.escalation_id, answer: "x", why: "again" }, "human:S")).rejects.toThrow(/already answered/);
   });
+
+  it("refuses answers and reasons with no words, such as a copied \"...\" placeholder", async () => {
+    const r = (await service.ask({ question: FONT_Q, options: FONTS, area: "ui" }, AGENT)) as NeedsPerson;
+    for (const [answer, why] of [["...", "Retro look."], ["pixel-8", "..."], ["   ", "Retro look."], ["pixel-8", " - "]]) {
+      await expect(service.answer({ escalation_id: r.escalation_id, answer, why }, "human:S")).rejects.toThrow(/in words/);
+    }
+    expect((await service.answer({ escalation_id: r.escalation_id, answer: "8", why: "Retro look." }, "human:S")).status).toBe("answered");
+    await expect(service.overrule("D-0001", "…", "…", "human:S")).rejects.toThrow(/in words/);
+    await expect(service.logDecision({ question: FONT_Q, choice: "?", why: "Looked fine.", area: "ui" }, AGENT)).rejects.toThrow(/in words/);
+  });
 });
 
 describe("receipts", () => {
