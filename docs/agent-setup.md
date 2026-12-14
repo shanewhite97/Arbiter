@@ -67,7 +67,7 @@ If those match, both agents are connected, the ask-and-learn loop works, and eve
 
 ## Telling agents to ask
 
-This is the soft level of force: a rules file plus the tools. Add this to the game repo's `CLAUDE.md` (and `AGENTS.md` or Antigravity's rules):
+This is the soft level of force: a rules file plus the tools. For the hard level, hooks that block edits and commits in Enforce areas, see [enforcement.md](enforcement.md). Add this to the game repo's `CLAUDE.md` (and `AGENTS.md` or Antigravity's rules):
 
 ```markdown
 ## Decisions
@@ -77,6 +77,7 @@ Before you make a choice I might care about (naming, structure, UI, copy, art, b
 - "answered": follow the answer, and note the receipt.
 - "needs_person": stop and ask me in this chat, show me what past rulings said, and ask for my reason. Then call `answer` with my answer and reason, and follow it.
 - If you made a choice without asking, call `log_decision`.
+- When you commit, add an `Arbiter-Receipt: <receipt>` trailer for each receipt that covers the change.
 
 When you finish a task, list the receipts you were given.
 ```

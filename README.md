@@ -191,6 +191,8 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | `adr topics` / `adr export --scope <tag>` | Generate an ADR from rulings that share a tag |
 | `discovery-prompt` | Print the discovery scan instructions for an agent |
 | `token add <agent:name or human:name>` | Create an access token |
+| `hooks install --repo <path>` | Turn on enforcement in a governed repo (run outside Docker; see [docs/enforcement.md](docs/enforcement.md)) |
+| `check-receipts [range]` | List commits that changed governed areas without a receipt (run in the governed repo) |
 
 ## Develop
 

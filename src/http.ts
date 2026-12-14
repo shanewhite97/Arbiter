@@ -50,6 +50,7 @@ export function createApp(service: DecisionService): express.Express {
   v1.post("/ask", route((req, me) => service.ask(req.body, me.id)));
   v1.post("/answer", route((req, me) => service.answer(req.body, me.id)));
   v1.post("/log", route((req, me) => service.logDecision(req.body, me.id)));
+  v1.post("/check", route((req, me) => service.checkChange(req.body, me.id)));
   v1.post("/verify", route((req) => service.verifyReceipt(String(req.body?.receipt ?? ""))));
   v1.get("/search", route((req) => service.search(String(req.query.q ?? ""))));
   v1.get("/inbox", route((req) => service.inbox(req.query.owner ? String(req.query.owner) : undefined)));
