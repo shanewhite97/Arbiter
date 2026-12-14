@@ -152,7 +152,7 @@ npm install && npm run build
 
 Then follow [docs/agent-setup.md](docs/agent-setup.md) to connect Claude Code and Antigravity.
 
-To seed Arbiter with the decisions already in the game's docs, follow [docs/discovery.md](docs/discovery.md).
+To seed Arbiter with the decisions already in the game's docs, follow [docs/discovery.md](docs/discovery.md). To make Arbiter the gate on PRs, follow [docs/pr-review.md](docs/pr-review.md). To run agents in a sandbox they can't get out of, see [docs/sandbox.md](docs/sandbox.md).
 
 ### Updating
 

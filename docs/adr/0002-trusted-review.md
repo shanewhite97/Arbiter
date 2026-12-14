@@ -47,7 +47,9 @@ The design holds as long as:
 
 1. **Agents don't hold platform admin rights.** An admin can change rulesets or remove the app. Agents use their own identity (a bot account or app) with write access, not admin, and people's credentials stay out of the agent's environment.
 2. **Agents can't reach Arbiter's server, database or signing key.** They only hold an Arbiter token and talk to its API.
-3. **People read what they approve.** Rubber-stamping is how systems like this really fail. Arbiter must be easy to use, and the ask rate shows when the inbox is flooding.
+3. **The platform plan supports required checks.** On GitHub, rulesets on private repos need GitHub Pro (personal accounts) or Team or Enterprise (organisations). On a free plan nothing can be made required, so Arbiter's check can only advise. Setup and the posture check say so. (Found when the POC went live on 2026-12-14; S moved to GitHub Pro.)
+4. **Approvals happen where the agent can't reach.** When an agent runs on a person's own machine and login (the most common setup today), the platform sees it as that person, so its PRs follow the person flow. The gate then rests on the agent being unable to approve in Arbiter. In the POC, approvals are a CLI on the same machine, so this doesn't hold for local agents yet; the approval UI with its own sign-in closes it. Agents running as their own App in a sandbox don't depend on this.
+5. **People read what they approve.** Rubber-stamping is how systems like this really fail. Arbiter must be easy to use, and the ask rate shows when the inbox is flooding.
 
 Arbiter itself becomes the high-value target: whoever controls it controls merges. Its signing key, an audit log of every approval and setting change, and least-privilege app permissions matter from the start.
 

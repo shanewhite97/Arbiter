@@ -1,0 +1,31 @@
+# The agent sandbox. Start Arbiter first (docker compose up -d in the repo root),
+# then: docker compose -f sandbox/docker-compose.yml run --rm sandbox
+services:
+  sandbox:
+    build: .
+    env_file: .env
+    # Only the agents network: Arbiter's API is reachable as arbiter:7300,
+    # the database is not.
+    networks: [agents]
+    environment:
+      AGENT_APP_KEY: /run/agent/app.pem
+    volumes:
+      # The agent's clone and Claude Code's sign-in survive restarts.
+      - work:/home/agent/work
+      - claude:/home/agent/.claude
+      # The agent app's private key, and nothing else from your home folder.
+      # It is the agent's own identity: it can only do what that app may do.
+      - ${HOME}/.config/arbiter-agent/app.pem:/run/agent/app.pem:ro
+    stdin_open: true
+    tty: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  work:
+  claude:
+
+networks:
+  agents:
+    external: true
+    name: arbiter-agents

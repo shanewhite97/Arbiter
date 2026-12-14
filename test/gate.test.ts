@@ -121,6 +121,16 @@ describe("judging a person's PR", () => {
     expect((await gate.judge(p)).state).toBe("pass");
   });
 
+  it("holds a person's PR to agent rules when an agent helped write it", async () => {
+    const p = pr("shane", ["src/ui/menu.ts"], ["Add menu\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"]);
+    const j = await gate.judge(p);
+    expect(j).toMatchObject({ state: "fail", flow: "agent" });
+    expect(j.summary).toMatch(/An agent helped write this PR/);
+    const receipt = await receiptInUi();
+    const q = pr("shane", ["src/ui/menu.ts"], [`Add menu\n\nArbiter-Receipt: ${receipt}\nCo-Authored-By: Claude <noreply@anthropic.com>`]);
+    expect((await gate.judge(q)).state).toBe("pass");
+  });
+
   it("passes when nothing in Enforce changed", async () => {
     expect((await gate.judge(pr("shane", ["lab/x.ts"]))).state).toBe("pass");
   });
@@ -158,6 +168,13 @@ describe("posture", () => {
     forge.prot = { ...forge.prot, check_required_from_app: true, check_required_any_source: false, bypass_allowed: false };
     await gate.posture();
     expect(await listAlerts(db)).toHaveLength(0);
+  });
+
+  it("names the plan when GitHub refuses rulesets on a private repo", async () => {
+    forge.protection = async () => {
+      throw new Error("GitHub GET /rules: 403 Upgrade to GitHub Pro or make this repository public to enable this feature.");
+    };
+    expect((await gate.posture())[0]!.problems[0]).toMatch(/GitHub Pro/);
   });
 
   it("flags direct pushes and merges without a pass, but not history from before the first run", async () => {

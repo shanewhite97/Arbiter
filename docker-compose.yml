@@ -11,6 +11,7 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U arbiter"]
       interval: 2s
@@ -35,7 +36,15 @@ services:
       - arbiterdata:/data
       # Create it first (mkdir -p ~/.config/arbiter) so Docker doesn't make it as root.
       - ${HOME}/.config/arbiter:/run/arbiter:ro
+    # backend reaches the database; agents is where the agent sandbox joins,
+    # so a sandboxed agent can call Arbiter's API but can't reach the database.
+    networks: [backend, agents]
 
 volumes:
   pgdata:
   arbiterdata:
+
+networks:
+  backend:
+  agents:
+    name: arbiter-agents

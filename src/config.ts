@@ -69,6 +69,14 @@ const configSchema = z.object({
       repos: z.array(z.object({ name: z.string().regex(/^[^/\s]+\/[^/\s]+$/), branch: z.string().default("main") })).default([]),
       // GitHub accounts of people. Every other account is held to agent rules.
       people: z.record(z.string(), z.string().regex(/^human:.+/)).default({}),
+      // Lines that agents add to commit messages by default. A person's PR with
+      // one of these follows agent rules. Removing a marker only loses this
+      // extra check, so it can make the gate stricter, never weaker.
+      agent_markers: z.array(z.string()).default([
+        "^Co-Authored-By:.*(Claude|Copilot|Gemini|Codex|Cursor|Devin|Antigravity)",
+        "noreply@anthropic\\.com",
+        "Generated with \\[?Claude Code",
+      ]),
     })
     .prefault({}),
   default_area: areaSchema.prefault({ name: "general", owner: "human:owner" }),
