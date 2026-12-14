@@ -3,6 +3,8 @@ import type { Db } from "./db.js";
 import { receiptsFromMessage } from "./enforce.js";
 import type { Forge, PullRequest, Verdict } from "./forge.js";
 import { HttpError, type AreaCheck, type DecisionService } from "./service.js";
+import { ReviewError, type Decision, type Reviewer, type ReviewFile } from "./reviewer.js";
+import type { ChangedFile } from "./forge.js";
 
 // Arbiter as the gate (ADR 0002): it reads each open PR with its own access,
 // judges the whole diff at the head commit from its own data, and posts a check
@@ -32,6 +34,23 @@ const where = (c: AreaCheck) => {
   return `**${c.area}** (${c.mode}): ${files}`;
 };
 
+interface ReviewItem {
+  line: string;
+  areas: string[];
+  covered: boolean;
+  decision?: string;
+}
+
+/** What the review agent found, after its claims were checked. */
+export interface ReviewOutcome {
+  /** Decisions in Enforce areas that nothing settles, or that go against a ruling. */
+  held: ReviewItem[];
+  /** The same, in Advise areas: shown, not blocking. */
+  notes: ReviewItem[];
+  covered: ReviewItem[];
+  error?: string;
+}
+
 export class Gate {
   constructor(
     private readonly db: Db,
@@ -39,6 +58,7 @@ export class Gate {
     private readonly config: Config,
     private readonly forge: Forge,
     private readonly log: (line: string) => void = () => {},
+    private readonly reviewer: Reviewer | null = null,
   ) {}
 
   /** Whose rules a PR follows: people listed in the config, or agent rules for every other account. */
@@ -130,6 +150,48 @@ export class Gate {
       const notes = r.areas.filter((a) => a.verdict === "warn");
       const approvedBy = this.coveringApproval(blocked, approvals);
       const bad = [...refused, ...r.invalid_receipts].map((b) => `- Ignored \`${b.receipt}\`: ${b.reason}`);
+      if (!blocked.length && !approvedBy && this.reviewer) {
+        // Every area is covered by the rules. The review agent now checks that
+        // what was asked matches what the diff decides (red-team row 15).
+        const review = await this.reviewPr(pr, files, r.areas);
+        if (review.held.length) {
+          const heldAreas = r.areas.filter((a) => review.held.some((h) => h.areas.includes(a.area)));
+          const approved = this.coveringApproval(heldAreas, approvals);
+          if (!approved) {
+            return {
+              state: "waiting", flow, areas: r.areas,
+              title: review.error ? "Waiting for a person: the review agent couldn't run" : `${review.held.length} decision(s) need a person`,
+              summary: [
+                review.error
+                  ? `The receipts cover every area, but the review agent couldn't check the diff against them (${review.error}), so a person looks instead.`
+                  : "The receipts cover every area, but the review agent found decisions in Enforce areas that no ask or ruling settles:",
+                "",
+                ...review.held.map((h) => `- ${h.line}`),
+                ...(review.notes.length ? ["", "Also, in Advise areas (not blocking):", ...review.notes.map((n) => `- ${n.line}`)] : []),
+                ...bad,
+                "",
+                `The agent can ask about each one and add the receipts, or the owner can confirm them: \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"${review.held.filter((h) => h.decision).map((h) => ` -d "${h.decision!.replace(/"/g, "'")}"`).join("")}\`.`,
+              ].join("\n"),
+            };
+          }
+          return {
+            state: "pass", flow, areas: r.areas,
+            title: `Approved by ${approved.approved_by}`,
+            summary: [`Approved by ${approved.approved_by}: ${approved.why}`, "", ...review.held.map((h) => `- ${h.line}`)].join("\n"),
+          };
+        }
+        return {
+          state: "pass", flow, areas: r.areas,
+          title: review.notes.length || notes.length ? "Covered, with notes" : "Every decision is covered",
+          summary: [
+            review.error ? `The review agent couldn't run (${review.error}); only Advise areas were affected, so this isn't blocking.` : "",
+            ...review.covered.map((c) => `- ${c.line}`),
+            ...review.notes.map((n) => `- ${n.line}`),
+            ...notes.map((a) => `- ${where(a)}: no ask (Advise, so not blocking)`),
+            ...bad,
+          ].filter(Boolean).join("\n") || "Every governed change is covered.",
+        };
+      }
       if (!blocked.length || approvedBy) {
         return {
           state: "pass", flow, areas: r.areas,
@@ -176,6 +238,10 @@ export class Gate {
       };
     }
     const owners = [...new Set(governed.map((a) => this.ownerOf(a.area)))];
+    // The review agent lists the decisions, so the owner can confirm each one.
+    const review = this.reviewer ? await this.reviewPr(pr, files, r.areas) : null;
+    const found = review && !review.error ? [...review.held, ...review.notes, ...review.covered] : [];
+    const suggested = found.filter((f) => f.decision && !f.covered);
     return {
       state: "waiting", flow, areas: r.areas,
       title: `Waiting for ${owners.join(", ")} to confirm the decisions`,
@@ -183,10 +249,101 @@ export class Gate {
         `This PR by ${person} changes Enforce areas. People don't have to ask first, but the decisions a change makes are confirmed in Arbiter so nothing drifts.`,
         "",
         ...governed.map((a) => `- ${where(a)}, owned by ${this.ownerOf(a.area)}`),
+        ...(found.length ? ["", "Decisions the review agent found:", ...found.map((f) => `- ${f.line}`)] : []),
         "",
-        `Confirm with \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"\`, adding \`-d "<decision>"\` for each decision it makes so it becomes a ruling.`,
+        suggested.length
+          ? `Confirm with \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"${suggested.map((s) => ` -d "${s.decision!.replace(/"/g, "'")}"`).join("")}\`. Each \`-d\` becomes a ruling; edit or drop any that aren't right.`
+          : `Confirm with \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"\`, adding \`-d "<decision>"\` for each decision it makes so it becomes a ruling.`,
       ].join("\n"),
     };
+  }
+
+  /**
+   * Runs the review agent on a PR's head commit (once per commit) and checks
+   * each claim it makes against Arbiter's own data. Its answer can only hold a
+   * PR back: a decision counts as covered only if it names an ask the PR cites
+   * with a valid receipt, or an active ruling, in the same area.
+   */
+  async reviewPr(pr: PullRequest, files: ChangedFile[], areas: AreaCheck[]): Promise<ReviewOutcome> {
+    const modeOf = new Map<string, { area: string; mode: string }>();
+    for (const a of areas) for (const p of a.paths) modeOf.set(p, { area: a.area, mode: a.mode });
+    const governed = (m?: { mode: string }) => m?.mode === "enforce" || m?.mode === "advise";
+    const reviewFiles: ReviewFile[] = files
+      .filter((f) => governed(modeOf.get(f.path)) || (f.previous_path && governed(modeOf.get(f.previous_path))))
+      .map((f) => {
+        const m = governed(modeOf.get(f.path)) ? modeOf.get(f.path)! : modeOf.get(f.previous_path!)!;
+        return { path: f.path, ...(f.previous_path ? { previous_path: f.previous_path } : {}), area: m.area, mode: m.mode, ...(f.patch !== undefined ? { patch: f.patch } : {}) };
+      });
+    const outcome: ReviewOutcome = { held: [], notes: [], covered: [] };
+    if (!reviewFiles.length) return outcome;
+    const enforceAreas = [...new Set(reviewFiles.filter((f) => f.mode === "enforce").map((f) => f.area))];
+    const holdAll = (why: string): ReviewOutcome => ({
+      ...outcome, error: why,
+      held: enforceAreas.length ? [{ line: `Enforce areas ${enforceAreas.join(", ")}: not reviewed`, areas: enforceAreas, covered: false }] : [],
+    });
+
+    // Files the model can't see (binary or too large for the platform's diff) go to a person.
+    for (const f of reviewFiles.filter((x) => x.patch === undefined && x.mode === "enforce")) {
+      outcome.held.push({ line: `\`${f.path}\` (${f.area}): no diff to review, so a person checks it`, areas: [f.area], covered: false });
+    }
+    const size = reviewFiles.reduce((n, f) => n + (f.patch?.length ?? 0), 0);
+    if (size > this.config.review.model.max_diff_chars) return holdAll(`the diff is ${size} characters, over the limit of ${this.config.review.model.max_diff_chars}`);
+
+    const askIds = [...new Set(areas.flatMap((a) => a.covered_by))];
+    const asks = askIds.length
+      ? (await this.db.query<{ id: string; area: string; question: string; answer: string | null }>(
+          `SELECT a.id, a.area, a.question, COALESCE(a.answer, r.answer) AS answer
+           FROM asks a LEFT JOIN escalations e ON e.id = a.escalation_id LEFT JOIN rulings r ON r.id = e.ruling_id
+           WHERE a.id = ANY($1)`, [askIds])).rows
+      : [];
+    const touched = [...new Set(reviewFiles.map((f) => f.area))];
+    const rulings = (await Promise.all(touched.map((area) => this.service.listRulings({ area, status: "active", limit: 40 })))).flat()
+      .map((r) => ({ id: r.id, area: r.area, question: r.question, answer: r.answer }));
+
+    let decisions: Decision[];
+    const cached = await this.db.query<{ decisions: Decision[] }>(
+      `SELECT decisions FROM pr_decisions WHERE repo = $1 AND number = $2 AND head_sha = $3`, [pr.repo, pr.number, pr.head_sha]);
+    if (cached.rows[0]) {
+      decisions = cached.rows[0].decisions;
+    } else {
+      try {
+        const res = await this.reviewer!.review({ repo: pr.repo, number: pr.number, title: pr.title, files: reviewFiles, asks, rulings });
+        decisions = res.decisions;
+        await this.db.query(
+          `INSERT INTO pr_decisions (repo, number, head_sha, decisions, model) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
+          [pr.repo, pr.number, pr.head_sha, JSON.stringify(decisions), res.model]);
+      } catch (e) {
+        if (!(e instanceof ReviewError)) throw e;
+        this.log(`review agent on ${pr.repo}#${pr.number}: ${e.message}`);
+        return holdAll(e.message);
+      }
+    }
+
+    const fileArea = new Map(reviewFiles.flatMap((f) => [[f.path, f], ...(f.previous_path ? [[f.previous_path, f] as const] : [])]));
+    for (const d of decisions) {
+      const where = d.paths.map((p) => fileArea.get(p)).filter((f): f is ReviewFile => Boolean(f));
+      // A decision the model can't place is held to the strictest area in the PR.
+      const dAreas = where.length ? [...new Set(where.map((f) => f.area))] : enforceAreas.length ? enforceAreas : touched;
+      const enforce = where.length ? where.some((f) => f.mode === "enforce") : enforceAreas.length > 0;
+      const ask = asks.find((a) => a.id === d.covered_by && dAreas.includes(a.area));
+      const ruling = rulings.find((r) => r.id === d.covered_by && (r.area === null || dAreas.includes(r.area)));
+      const conflict = d.conflicts_with ? rulings.find((r) => r.id === d.conflicts_with) : undefined;
+      const covered = Boolean(ask || ruling) && !d.conflicts_with;
+      const place = `${dAreas.join(", ")}`;
+      let line: string;
+      if (d.conflicts_with) {
+        line = `**${d.summary}** (${place}): goes against ${conflict ? `${conflict.id} ("${conflict.answer}")` : d.conflicts_with}. ${d.note}`;
+      } else if (covered) {
+        line = `${d.summary} (${place}): covered by ${d.covered_by}.`;
+      } else {
+        line = `**${d.summary}** (${place}): ${d.covered_by ? `${d.covered_by} doesn't cover it here. ` : "no ask or ruling settles it. "}${d.note}`;
+      }
+      const item: ReviewItem = { line, areas: dAreas, covered, decision: d.summary };
+      if (covered) outcome.covered.push(item);
+      else if (enforce) outcome.held.push(item);
+      else outcome.notes.push(item);
+    }
+    return outcome;
   }
 
   private ownerOf(area: string): string {

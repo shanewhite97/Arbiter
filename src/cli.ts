@@ -20,6 +20,7 @@ import {
 } from "./enforce.js";
 import { installHooks } from "./install.js";
 import { Gate, approvePr, listAlerts, listPrReviews, resolveAlert } from "./gate.js";
+import { reviewerFromConfig } from "./reviewer.js";
 import { GitHubForge } from "./github.js";
 
 async function readInput(file?: string): Promise<string> {
@@ -73,7 +74,7 @@ function makeGate(db: Db, service: DecisionService, config: Config): Gate {
   const { app_id, private_key_file, check_name } = config.review;
   if (!app_id) throw new Error("Set review.app_id in arbiter.config.yaml to turn on PR review. See docs/pr-review.md.");
   if (!existsSync(private_key_file)) throw new Error(`The GitHub App's private key isn't at ${private_key_file}. See docs/pr-review.md.`);
-  return new Gate(db, service, config, GitHubForge.fromFile(app_id, private_key_file, check_name), (l) => console.log(l));
+  return new Gate(db, service, config, GitHubForge.fromFile(app_id, private_key_file, check_name), (l) => console.log(l), reviewerFromConfig(config));
 }
 
 function me(config: Config, by?: string): string {

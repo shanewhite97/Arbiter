@@ -29,6 +29,7 @@ services:
       ARBITER_KEY_FILE: /data/receipt-key.pem
       # The GitHub App's private key for PR review (docs/pr-review.md). Kept outside every repo.
       ARBITER_GITHUB_KEY_FILE: /run/arbiter/github-app.pem
+      ARBITER_ANTHROPIC_KEY_FILE: /run/arbiter/anthropic.key
     ports:
       - "127.0.0.1:7300:7300"
     volumes:
