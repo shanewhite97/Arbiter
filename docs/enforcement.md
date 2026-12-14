@@ -1,5 +1,7 @@
 # Enforcement
 
+> These local hooks are early warning, not the gate. An agent on the same machine can remove them. The gate is Arbiter reviewing each PR from outside the agent's reach and posting a required check: see [ADR 0002](adr/0002-trusted-review.md). That is being built next.
+
 Each area in `arbiter.config.yaml` has a mode. Enforcement makes the mode mean something when an agent changes files.
 
 | Mode | Before an edit (Claude Code) | At commit (git) |
