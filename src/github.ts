@@ -89,6 +89,11 @@ export class GitHubForge implements Forge {
     return commits.map((c) => ({ sha: c.sha, message: c.commit.message }));
   }
 
+  async pullState(repo: string, number: number): Promise<"open" | "merged" | "closed"> {
+    const p = await this.api<{ state: string; merged: boolean }>(repo, "GET", `/repos/${repo}/pulls/${number}`);
+    return p.merged ? "merged" : p.state === "open" ? "open" : "closed";
+  }
+
   async postVerdict(repo: string, sha: string, v: Verdict): Promise<void> {
     const name = this.checkName;
     const output = { title: v.title, summary: v.summary.slice(0, 60000) };

@@ -54,6 +54,8 @@ export interface Forge {
   pullCommits(repo: string, number: number): Promise<Commit[]>;
   postVerdict(repo: string, sha: string, verdict: Verdict): Promise<void>;
   protection(repo: string, branch: string): Promise<Protection>;
+  /** Whether a PR is still open, was merged, or was closed without merging. */
+  pullState(repo: string, number: number): Promise<"open" | "merged" | "closed">;
   /** Commits on a branch since a time, newest first. */
   branchCommits(repo: string, branch: string, since: Date): Promise<BranchCommit[]>;
 }
