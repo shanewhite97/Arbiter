@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "./db.js";
-import { type Config, type Mode, type Stakes, STAKES, resolveArea, thresholdFor } from "./config.js";
+import { type Config, type Mode, type Stakes, STAKES, areaForPath, resolveArea, thresholdFor } from "./config.js";
 import { type Embedder, toPgVector } from "./embed.js";
 import { type Signer, type ReceiptPayload, questionHash } from "./receipts.js";
 import { type Candidate, type Score, score, normalise } from "./confidence.js";
@@ -1050,7 +1050,7 @@ export class DecisionService {
    * With receipts (a commit), only those asks count. Without them (an agent
    * about to edit), the caller's own asks from the last window count.
    */
-  async checkChange(raw: CheckInput, by: string): Promise<CheckResult> {
+  async checkChange(raw: CheckInput, by: string, opts: { unmatched?: Mode } = {}): Promise<CheckResult> {
     const input = checkInput.parse(raw);
     type AskRow = { id: string; area: string; result: string; escalation_id: string | null; esc_status: string | null };
     const invalid: { receipt: string; reason: string }[] = [];
@@ -1081,7 +1081,9 @@ export class DecisionService {
 
     const groups = new Map<string, { area: ReturnType<typeof resolveArea>; paths: string[] }>();
     for (const p of input.paths) {
-      const area = resolveArea(this.config, undefined, [p]);
+      const found = areaForPath(this.config, p);
+      // In PR review, paths that match no area are held to a stricter mode (ADR 0002).
+      const area = !found.matched && opts.unmatched ? { ...found.area, mode: opts.unmatched } : found.area;
       const g = groups.get(area.name) ?? { area, paths: [] };
       g.paths.push(p);
       groups.set(area.name, g);

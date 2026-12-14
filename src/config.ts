@@ -56,6 +56,21 @@ const configSchema = z.object({
       window_minutes: z.number().int().positive().default(120),
     })
     .prefault({}),
+  // Arbiter reviews PRs as a GitHub App (ADR 0002). Off until app_id is set.
+  review: z
+    .object({
+      app_id: z.number().int().positive().optional(),
+      private_key_file: z.string().default(".arbiter/github-app.pem"),
+      check_name: z.string().default("Arbiter"),
+      poll_seconds: z.number().int().min(10).default(60),
+      posture_minutes: z.number().int().min(1).default(10),
+      // Paths that match no area are judged as Enforce, so new folders don't escape.
+      unmatched: z.enum(MODES).default("enforce"),
+      repos: z.array(z.object({ name: z.string().regex(/^[^/\s]+\/[^/\s]+$/), branch: z.string().default("main") })).default([]),
+      // GitHub accounts of people. Every other account is held to agent rules.
+      people: z.record(z.string(), z.string().regex(/^human:.+/)).default({}),
+    })
+    .prefault({}),
   default_area: areaSchema.prefault({ name: "general", owner: "human:owner" }),
   areas: z.array(areaSchema).default([]),
 });
@@ -72,6 +87,7 @@ export function loadConfig(path = process.env.ARBITER_CONFIG ?? "arbiter.config.
   if (process.env.ARBITER_PORT) config.service.port = Number(process.env.ARBITER_PORT);
   if (process.env.ARBITER_HOST) config.service.host = process.env.ARBITER_HOST;
   if (process.env.ARBITER_KEY_FILE) config.service.key_file = process.env.ARBITER_KEY_FILE;
+  if (process.env.ARBITER_GITHUB_KEY_FILE) config.review.private_key_file = process.env.ARBITER_GITHUB_KEY_FILE;
   if (process.env.ARBITER_EMBEDDER === "hash" || process.env.ARBITER_EMBEDDER === "minilm") {
     config.embedder = process.env.ARBITER_EMBEDDER;
   }
@@ -131,4 +147,10 @@ export function resolveArea(config: Config, name?: string, paths: string[] = [])
 
 export function areaNames(config: Config): string[] {
   return [...config.areas.map((a) => a.name), config.default_area.name];
+}
+
+/** The area a path belongs to, and whether it matched one (rather than falling into the default area). */
+export function areaForPath(config: Config, path: string): { area: Area; matched: boolean } {
+  const area = resolveArea(config, undefined, [path]);
+  return { area, matched: area !== config.default_area };
 }
