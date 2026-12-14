@@ -195,7 +195,8 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | `open list` / `open add <question>` / `open close <id>` | Questions deliberately left undecided |
 | `doc-updates` | Docs and code that must change to match settled conflicts |
 | `search <text>` | Search rulings and terms |
-| `stats` | Ask rate and ledger counts |
+| `stats [--json]` | The POC's numbers against its kill criteria: ask rate by area and its trend, overturn rate, reasons, PRs and drift |
+| `spot-check [-n 5]` | Check a random sample of the answers Arbiter gave on its own: keep or overturn each. Feeds the overturn rate |
 | `verify <receipt>` | Check a receipt against the log |
 | `review` | Go through conflicts and proposed rulings: confirm, edit, reject or settle (use `exec -it`) |
 | `rulings reject <id> [-w <why>]` | Turn down a proposal |
