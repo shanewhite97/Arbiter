@@ -67,7 +67,7 @@ export function createApp(service: DecisionService): express.Express {
   v1.post("/rulings/:id/overrule", route((req, me) =>
     service.overrule(String(req.params.id), req.body?.answer, req.body?.why, me.id, { title: req.body?.title, context: req.body?.context }), { people: true }));
   v1.post("/rulings/:id/retract", route((req, me) => service.retract(String(req.params.id), String(req.body?.why ?? ""), me.id), { people: true }));
-  v1.get("/doc-updates", route(() => service.pendingDocUpdates()));
+  v1.get("/doc-updates", route((_req, me) => service.pendingDocUpdates(me.id)));
   v1.post("/doc-updates/:conflict/done", route((req, me) => service.markDocUpdated(String(req.params.conflict), me.id)));
   v1.get("/open-questions", route((req) => service.listOpenQuestions(req.query.status ? String(req.query.status) : undefined)));
   v1.post("/open-questions", route((req, me) => service.recordOpenQuestion(req.body, me.id)));
@@ -114,7 +114,7 @@ export function createApp(service: DecisionService): express.Express {
       listConflicts: () => service.listConflicts(),
       exportAdr: (o) => service.exportAdr(o),
       getRuling: async (id) => (await service.getRuling(id)) ?? { error: `No ruling ${id}` },
-      pendingDocUpdates: () => service.pendingDocUpdates(),
+      pendingDocUpdates: () => service.pendingDocUpdates(me.id),
       markDocUpdated: (c) => service.markDocUpdated(c, me.id),
       recordOpenQuestion: (i) => service.recordOpenQuestion(i as never, me.id),
       listOpenQuestions: () => service.listOpenQuestions(),

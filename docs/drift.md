@@ -32,7 +32,7 @@ arbiter drift --all                # re-read everything
 
 It prints what it checked and the new conflicts, such as `C-014: GAME_DESIGN.md vs D-0042`. Settle them in `arbiter review`:
 
-- **Fix the file**, when the ruling is right. The change shows in `arbiter doc-updates`, and an agent can apply it.
+- **Fix the file**, when the ruling is right. The change shows in `arbiter doc-updates`, and an agent can apply it. Your choice here is the approval, so the agent gets a receipt for the edit and doesn't ask you again.
 - **Overrule**, when the file is right. Give the new answer and a reason.
 - **Dismiss**, when it isn't really a contradiction.
 

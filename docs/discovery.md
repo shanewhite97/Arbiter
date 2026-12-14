@@ -52,6 +52,8 @@ Settling a conflict often leaves a doc to change. In the game repo, ask your age
 
 `arbiter doc-updates` shows the same list.
 
+You don't need to approve these edits again. Settling the conflict was the approval, so the agent gets a receipt for each update from `pending_doc_updates` and cites it in the commit. The gate accepts it, and the review agent still checks that the edit matches the ruling. Only a person's settlement gives a receipt.
+
 ## 4. Use the real areas
 
 Paste the agent's draft `areas:` block into `arbiter.config.yaml`, adjust it, and restart:
