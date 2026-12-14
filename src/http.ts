@@ -63,7 +63,15 @@ export function createApp(service: DecisionService): express.Express {
   v1.get("/rulings/:id", route(async (req) => (await service.getRuling(String(req.params.id))) ?? Promise.reject(new HttpError(404, "Not found"))));
   v1.post("/rulings", route((req, me) => service.addRuling(req.body, me.id), { people: true }));
   v1.post("/rulings/:id/confirm", route((req, me) => service.confirm(String(req.params.id), me.id), { people: true }));
-  v1.post("/rulings/:id/overrule", route((req, me) => service.overrule(String(req.params.id), req.body?.answer, req.body?.why, me.id), { people: true }));
+  v1.post("/rulings/:id/overrule", route((req, me) =>
+    service.overrule(String(req.params.id), req.body?.answer, req.body?.why, me.id, { title: req.body?.title, context: req.body?.context }), { people: true }));
+  v1.post("/rulings/:id/retract", route((req, me) => service.retract(String(req.params.id), String(req.body?.why ?? ""), me.id), { people: true }));
+  v1.get("/doc-updates", route(() => service.pendingDocUpdates()));
+  v1.post("/doc-updates/:conflict/done", route((req, me) => service.markDocUpdated(String(req.params.conflict), me.id)));
+  v1.get("/open-questions", route((req) => service.listOpenQuestions(req.query.status ? String(req.query.status) : undefined)));
+  v1.post("/open-questions", route((req, me) => service.recordOpenQuestion(req.body, me.id)));
+  v1.post("/open-questions/:id/close", route((req) =>
+    service.closeOpenQuestion(String(req.params.id), { ruling_id: req.body?.ruling_id, dropped: req.body?.dropped }), { people: true }));
   v1.post("/escalations/:id/dismiss", route(async (req) => { await service.dismiss(String(req.params.id)); return { ok: true }; }, { people: true }));
   v1.post("/proposals", route((req, me) => service.propose(req.body, me.id)));
   v1.post("/rulings/:id/reject", route((req, me) => service.reject(String(req.params.id), me.id, req.body?.reason), { people: true }));
@@ -100,6 +108,11 @@ export function createApp(service: DecisionService): express.Express {
       importGlossary: (m, src) => service.importGlossary(m, src),
       listConflicts: () => service.listConflicts(),
       exportAdr: (o) => service.exportAdr(o),
+      getRuling: async (id) => (await service.getRuling(id)) ?? { error: `No ruling ${id}` },
+      pendingDocUpdates: () => service.pendingDocUpdates(),
+      markDocUpdated: (c) => service.markDocUpdated(c, me.id),
+      recordOpenQuestion: (i) => service.recordOpenQuestion(i as never, me.id),
+      listOpenQuestions: () => service.listOpenQuestions(),
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {

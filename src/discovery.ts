@@ -11,7 +11,8 @@ export const DISCOVERY_PROMPT = `Seed Arbiter with the decisions already written
 2. Load the glossary. Send the full text of the glossary file to import_glossary. Terms are stored as definitions, not rulings.
 
 3. Draft rulings. Go through each source section by section and call propose_rulings in batches of up to 20. Rules for drafting:
-   - Only what the source states as current direction. Skip anything it calls open, possible, provisional, to be explored or undecided: those are gaps, not decisions.
+   - Only what the source states as current direction. Anything it calls open, possible, provisional, an idea, an alternative, under reconsideration, to be explored, undecided, or that it hedges with "may" or "could" is an open question, not a decision: record it with record_open_question (with what the source says has been considered) instead of proposing it.
+   - Glossaries and standards often restate the brief. If a glossary entry presents as settled something the brief calls open, record the open question and report_conflict against the glossary entry.
    - One decision per proposal. Split sentences that decide two things.
    - Write the question the way an agent would ask it before acting, such as "Should ordinary combat require active input?".
    - Give the answer in the source's words, and the reason the source gives. If it gives none, write "Not stated in the source." Don't invent reasons.
@@ -25,6 +26,6 @@ export const DISCOVERY_PROMPT = `Seed Arbiter with the decisions already written
 
 5. Draft areas. Propose an areas block for arbiter.config.yaml based on the systems the docs describe: a name, the owner, a mode (enforce for things that are expensive to get wrong, advise otherwise), stakes, and the folders the code for each will probably live in. Show it to me; don't write it anywhere.
 
-6. Gaps. List the open decisions you skipped, grouped by topic, highest stakes first. Offer to settle up to 5 of them now: for each one I pick, call ask with the question, and when it returns needs_person, ask me and record my answer and reason with answer.
+6. Gaps. Make sure every open decision is recorded with record_open_question (check list_open_questions to avoid repeats). List them grouped by topic, highest stakes first. Offer to settle up to 5 of them now: for each one I pick, call ask with the question; it will say it's an open question and return needs_person. Ask me, and record my answer and reason with answer, which closes the open question.
 
-7. Report: how many proposals you made, how many were duplicates, which conflicts you reported, the draft areas block, and the gaps. Tell me to run \`arbiter review\` to confirm, edit or reject the proposals and settle the conflicts.`;
+7. Report: how many proposals you made, how many were duplicates, how many open questions you recorded, which conflicts you reported, the draft areas block, and the gaps. Tell me to run \`arbiter review\` to confirm, edit or reject the proposals and settle the conflicts.`;

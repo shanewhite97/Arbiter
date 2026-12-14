@@ -138,11 +138,47 @@ rulings
   .action((id: string, o: { by?: string }) => withService((s, c) => s.confirm(id, me(c, o.by)))());
 rulings
   .command("overrule <id>")
-  .description("Replace a ruling with a new answer")
+  .description("Replace a ruling with a new answer. A rule stays a rule, and its title, tags and constraints carry over.")
   .requiredOption("-a, --answer <answer>")
   .requiredOption("-w, --why <why>")
+  .option("--title <title>", "a new title")
   .option("--by <human>")
-  .action((id: string, o: { answer: string; why: string; by?: string }) => withService((s, c) => s.overrule(id, o.answer, o.why, me(c, o.by)))());
+  .action((id: string, o: { answer: string; why: string; title?: string; by?: string }) =>
+    withService((s, c) => s.overrule(id, o.answer, o.why, me(c, o.by), { title: o.title }))());
+rulings
+  .command("retract <id>")
+  .description("Withdraw an active ruling without replacing it, such as a test ruling. Kept as expired; model answers built on it are withdrawn too.")
+  .requiredOption("-w, --why <why>")
+  .option("--by <human>")
+  .action((id: string, o: { why: string; by?: string }) => withService((s, c) => s.retract(id, o.why, me(c, o.by)))());
+rulings
+  .command("show <id>")
+  .action((id: string) => withService(async (s) => (await s.getRuling(id)) ?? `No ruling ${id}`)());
+
+const openQs = program.command("open").description("Questions the team has deliberately left undecided");
+openQs
+  .command("list")
+  .option("--status <status>", "open, decided or dropped", "open")
+  .action((o: { status: string }) => withService((s) => s.listOpenQuestions(o.status))());
+openQs
+  .command("add <question>")
+  .option("-n, --notes <notes>", "what's been considered so far")
+  .option("--area <area>")
+  .option("--by <human>")
+  .action((question: string, o: { notes?: string; area?: string; by?: string }) =>
+    withService((s, c) => s.recordOpenQuestion({ question, notes: o.notes, area: o.area }, me(c, o.by)))());
+openQs
+  .command("close <id>")
+  .description("Close an open question: decided by a ruling, or dropped")
+  .option("--ruling <id>", "the ruling that decided it")
+  .option("--drop", "it no longer needs deciding")
+  .action((id: string, o: { ruling?: string; drop?: boolean }) =>
+    withService((s) => s.closeOpenQuestion(id, { ruling_id: o.ruling, dropped: o.drop }))());
+
+program
+  .command("doc-updates")
+  .description("Docs and code that must change to match settled conflicts")
+  .action(() => withService((s) => s.pendingDocUpdates())());
 
 rulings
   .command("reject <id>")
@@ -172,7 +208,7 @@ conflicts
 conflicts
   .command("resolve <id>")
   .description("Settle a conflict")
-  .requiredOption("--action <action>", "keep, overrule, fix_artifact or dismiss")
+  .requiredOption("--action <action>", "keep, overrule, fix_artifact, reject_and_fix or dismiss")
   .option("--keep <ruling>", "for keep: the ruling that wins")
   .option("-a, --answer <answer>", "for overrule")
   .option("-w, --why <why>", "for overrule; a note otherwise")
@@ -260,6 +296,11 @@ program
       importGlossary: (markdown, source) => call("POST", "/v1/terms/import", { markdown, source }),
       listConflicts: () => call("GET", "/v1/conflicts"),
       exportAdr: (a) => call("GET", `/v1/adr?${qs({ scope: a.scope, ids: a.ids?.join(","), title: a.title })}`),
+      getRuling: (id) => call("GET", `/v1/rulings/${encodeURIComponent(id)}`),
+      pendingDocUpdates: () => call("GET", "/v1/doc-updates"),
+      markDocUpdated: (c) => call("POST", `/v1/doc-updates/${encodeURIComponent(c)}/done`, {}),
+      recordOpenQuestion: (i) => call("POST", "/v1/open-questions", i),
+      listOpenQuestions: () => call("GET", "/v1/open-questions"),
     });
     await server.connect(new StdioServerTransport());
   });

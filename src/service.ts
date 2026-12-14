@@ -116,8 +116,32 @@ export const conflictInput = z.object({
 });
 export type ConflictInput = z.input<typeof conflictInput>;
 
+export const openQuestionInput = z.object({
+  question: z.string().min(3).describe("The undecided question, phrased as an agent would ask it."),
+  notes: z.string().optional().describe("What has been considered so far: options, leanings, what it depends on."),
+  area: z.string().optional(),
+  scope: z.array(z.string()).default([]),
+  source: z.string().optional(),
+  source_ref: z.string().optional(),
+});
+
+export interface OpenQuestion {
+  id: string;
+  question: string;
+  notes: string | null;
+  area: string | null;
+  scope: string[];
+  source: string | null;
+  source_ref: string | null;
+  status: string;
+  ruling_id: string | null;
+  recorded_by: string;
+  created_at: string;
+}
+const OPEN_COLUMNS = `id, question, notes, area, scope, source, source_ref, status, ruling_id, recorded_by, created_at`;
+
 export const resolveInput = z.object({
-  action: z.enum(["keep", "overrule", "fix_artifact", "dismiss"]),
+  action: z.enum(["keep", "overrule", "fix_artifact", "reject_and_fix", "dismiss"]),
   keep: z.string().optional().describe("For keep: the ruling id that wins."),
   answer: z.string().optional().describe("For overrule: the new answer."),
   why: z.string().optional().describe("For overrule: the reason. For the others: an optional note."),
@@ -164,7 +188,9 @@ export interface NeedsPerson extends AskCommon {
   status: "needs_person";
   escalation_id: string;
   owner: string;
-  reason: "always_ask" | "novel" | "low_confidence" | "no_matching_option";
+  reason: "always_ask" | "novel" | "low_confidence" | "no_matching_option" | "open_question";
+  /** Set when the question matches one the team has recorded as undecided. */
+  open_question?: { id: string; question: string; notes: string | null };
   suggestion: string | null;
   split: Score["split"];
   unmatched: Score["unmatched"];
@@ -301,8 +327,10 @@ export class DecisionService {
         };
       }
 
+      const open = s.basis === "rule" ? null : await this.nearestOpenQuestion(embedding);
       const reason: NeedsPerson["reason"] =
-        threshold === null ? "always_ask" : s.novel ? "novel" : s.answer === null ? "no_matching_option" : "low_confidence";
+        threshold === null ? "always_ask" : open ? "open_question" : s.novel ? "novel" : s.answer === null ? "no_matching_option" : "low_confidence";
+      const openInfo = open ? { id: open.id, question: open.question, notes: open.notes } : undefined;
       const escalationId = newId("esc");
       const receipt = this.receipt(askId, askedBy, input.question, input.options, "needs_person", null, null, s.confidence);
       await client.query(
@@ -313,7 +341,7 @@ export class DecisionService {
       );
       await client.query(
         `INSERT INTO escalations (id, ask_id, owner, question, options, area, split) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [escalationId, askId, area.owner, input.question, JSON.stringify(input.options), area.name, JSON.stringify({ split: s.split, unmatched: s.unmatched, reason, context: input.context ?? null })],
+        [escalationId, askId, area.owner, input.question, JSON.stringify(input.options), area.name, JSON.stringify({ split: s.split, unmatched: s.unmatched, reason, context: input.context ?? null, open_question: openInfo?.id ?? null })],
       );
       await client.query("COMMIT");
       const who = area.owner.replace(/^human:/, "");
@@ -321,7 +349,12 @@ export class DecisionService {
         status: "needs_person", ask_id: askId, escalation_id: escalationId, owner: area.owner, reason,
         suggestion: s.answer, split: s.split, unmatched: s.unmatched, confidence: s.confidence, threshold,
         area: area.name, mode: area.mode, stakes, receipt,
+        ...(openInfo ? { open_question: openInfo } : {}),
         next_step:
+          (openInfo
+            ? `This matches open question ${openInfo.id}, which ${who} hasn't decided yet${openInfo.notes ? ` (considered so far: ${openInfo.notes})` : ""}. ` +
+              `Don't assume an answer. Ask ${who} whether they want to decide it now; if not, avoid depending on it. `
+            : "") +
           `Stop and ask ${who} this question in the chat${s.split.length ? ", showing what past rulings said" : ""}. ` +
           `Ask for their reason too. Then call the answer tool with escalation_id ${escalationId}, their answer and their reason, ` +
           `and follow the answer.`,
@@ -358,6 +391,12 @@ export class DecisionService {
       e.ask_id,
     );
     await this.db.query(`UPDATE escalations SET status = 'answered', ruling_id = $1, answered_at = now() WHERE id = $2`, [ruling.id, e.id]);
+    // An answer to a recorded open question decides it.
+    await this.db.query(
+      `UPDATE open_questions SET status = 'decided', ruling_id = $1, closed_at = now()
+       WHERE status = 'open' AND id = (SELECT split->>'open_question' FROM escalations WHERE id = $2)`,
+      [ruling.id, e.id],
+    );
     await this.db.query(`UPDATE asks SET ruling_id = $1, answer = $2 WHERE id = $3`, [ruling.id, input.answer, e.ask_id]);
     const receipt = this.receipt(e.ask_id, e.asked_by, e.question, e.options, "ruled", input.answer, ruling.id, null);
     return { ruling_id: ruling.id, receipt, escalation_id: e.id };
@@ -442,18 +481,53 @@ export class DecisionService {
   }
 
   /** A person overrules a ruling (often a model answer): the new ruling supersedes it, and the old one's outcome is recorded. */
-  async overrule(id: string, answer: string, why: string, by: string): Promise<Ruling> {
+  /**
+   * A person overrules a ruling: the new ruling supersedes it and keeps its
+   * kind (a rule stays a rule), title, tags, stakes and context, unless new ones are given.
+   */
+  async overrule(
+    id: string, answer: string, why: string, by: string,
+    changes: { title?: string; context?: DecisionContext } = {},
+  ): Promise<Ruling> {
     const old = await this.getRuling(id);
     if (!old) throw new HttpError(404, `No ruling ${id}`);
-    await this.db.query(`UPDATE rulings SET outcome = $1 WHERE id = $2`, [
-      JSON.stringify({ checked_at: new Date().toISOString(), result: "overturned", by }),
-      id,
-    ]);
-    return this.addRuling(
-      { question: old.question, answer, why, options: old.options, area: old.area ?? undefined, scope: old.scope, supersedes: id,
-        decided_by: by.startsWith("human:") ? by : undefined, reversible: old.reversible },
+    if (!["active", "proposed"].includes(old.status)) throw new HttpError(409, `${id} is ${old.status}; only active or proposed rulings can be overruled`);
+    const oldContext = (old.context ?? {}) as Partial<DecisionContext>;
+    const next = await this.addRuling(
+      {
+        question: old.question, answer, why, kind: old.kind, options: old.options, area: old.area ?? undefined, scope: old.scope,
+        stakes: old.stakes as Stakes, supersedes: id, decided_by: by.startsWith("human:") ? by : undefined, reversible: old.reversible,
+        title: changes.title ?? old.title ?? undefined,
+        // Constraints and background usually still hold; which option was chosen doesn't.
+        context: changes.context ?? { options_considered: [], constraints: oldContext.constraints ?? [], background: oldContext.background },
+      },
       by,
     );
+    await this.db.query(`UPDATE rulings SET outcome = $1 WHERE id = $2`, [
+      JSON.stringify({ checked_at: new Date().toISOString(), result: "overturned", by, replaced_by: next.id }),
+      id,
+    ]);
+    return next;
+  }
+
+  /**
+   * Withdraws an active ruling without replacing it, for example a test
+   * ruling. It is kept as expired, never deleted. Model answers that rested on
+   * it are withdrawn too, since their evidence is gone.
+   */
+  async retract(id: string, why: string, by: string): Promise<{ retracted: string[] }> {
+    const old = await this.getRuling(id);
+    if (!old || old.status !== "active") throw new HttpError(404, `No active ruling ${id}`);
+    const outcome = (reason: string) => JSON.stringify({ checked_at: new Date().toISOString(), result: "retracted", by, reason });
+    await this.db.query(`UPDATE rulings SET status = 'expired', outcome = $2 WHERE id = $1`, [id, outcome(why)]);
+    const dependents = await this.db.query<{ id: string }>(
+      `UPDATE rulings SET status = 'expired', outcome = $2
+       WHERE status = 'active' AND decided_by LIKE 'model:%'
+         AND id IN (SELECT to_id FROM links WHERE from_id = $1 AND rel = 'precedent_of')
+       RETURNING id`,
+      [id, outcome(`Rested on ${id}, which was retracted`)],
+    );
+    return { retracted: [id, ...dependents.rows.map((r) => r.id)] };
   }
 
   /** Confirms a ruling: a proposed one becomes active precedent, and a model answer is marked as kept. */
@@ -624,6 +698,14 @@ export class DecisionService {
       const replaced = await this.overrule(c.ruling_id, input.answer, input.why, by);
       if (c.other_id) await this.retire(c.other_id, replaced.id);
       resolution.new_ruling = replaced.id;
+      if (c.artifact) resolution.artifact_to_fix = c.artifact;
+    } else if (input.action === "reject_and_fix") {
+      // The doc is wrong and so is the ruling drafted from it: reject or retire the ruling, and the doc still needs changing.
+      if (!c.artifact) throw new HttpError(400, "reject_and_fix is for conflicts with a doc or code");
+      const r = await this.getRuling(c.ruling_id);
+      if (r?.status === "proposed") await this.reject(c.ruling_id, by, input.why);
+      else if (r?.status === "active") await this.retract(c.ruling_id, input.why ?? "Rejected when settling a conflict", by);
+      resolution.artifact_to_fix = c.artifact;
     } else if (input.action === "fix_artifact") {
       if (!c.artifact) throw new HttpError(400, "fix_artifact is for conflicts with a doc or code; this one is between two rulings");
       await this.activate(c.ruling_id, by);
@@ -658,6 +740,108 @@ export class DecisionService {
       [id, changes.answer ?? old.answer, changes.why ?? old.why, changes.title ?? old.title, question, changes.scope ?? old.scope, embedding],
     );
     return (await this.getRuling(id))!;
+  }
+
+  // --- doc updates after conflicts ----------------------------------------
+
+  /**
+   * Docs and code that must change to match a settled conflict, with the
+   * ruling each must follow. An agent applies them, then marks each done.
+   */
+  async pendingDocUpdates(): Promise<{ conflict: string; artifact: string; follow: Ruling | null; note: string | null; settled: string }[]> {
+    const rows = await this.db.query<Conflict & { resolved_at: string }>(
+      `SELECT * FROM conflicts
+       WHERE status = 'resolved' AND artifact IS NOT NULL AND artifact_updated_at IS NULL
+         AND resolution->>'action' IN ('fix_artifact', 'overrule', 'reject_and_fix')
+       ORDER BY resolved_at`,
+    );
+    const out = [];
+    for (const c of rows.rows) {
+      const res = c.resolution as { action: string; new_ruling?: string; note?: string | null };
+      const followId = res.action === "overrule" ? res.new_ruling : res.action === "fix_artifact" ? c.ruling_id : null;
+      out.push({
+        conflict: c.id,
+        artifact: c.artifact!,
+        follow: followId ? await this.getRuling(followId) : null,
+        note: res.action === "reject_and_fix"
+          ? `The doc states something that isn't decided. Remove or soften it so it doesn't read as settled.${res.note ? ` Owner's note: ${res.note}` : ""}`
+          : res.note ?? null,
+        settled: c.resolved_at,
+      });
+    }
+    return out;
+  }
+
+  async markDocUpdated(conflictId: string, by: string): Promise<{ ok: true }> {
+    const r = await this.db.query(
+      `UPDATE conflicts SET artifact_updated_at = now(), artifact_updated_by = $2
+       WHERE id = $1 AND status = 'resolved' AND artifact IS NOT NULL AND artifact_updated_at IS NULL`,
+      [conflictId, by],
+    );
+    if (r.rowCount === 0) throw new HttpError(404, `No pending doc update for ${conflictId}`);
+    return { ok: true };
+  }
+
+  // --- open questions ------------------------------------------------------
+
+  /** Records a question the team knows is undecided, so asks about it are told so instead of drawing a blank. */
+  async recordOpenQuestion(raw: z.input<typeof openQuestionInput>, by: string): Promise<OpenQuestion & { status_note?: string }> {
+    const input = openQuestionInput.parse(raw);
+    const area = this.area(input.area);
+    const embedding = await this.embedder.embed(input.question);
+    const dup = await this.db.query<{ id: string }>(
+      `SELECT id FROM open_questions WHERE status = 'open' AND (1 - (embedding <=> $1)) >= $2 LIMIT 1`,
+      [toPgVector(embedding), DUPLICATE_SIMILARITY],
+    );
+    if (dup.rows[0]) return { ...(await this.getOpenQuestion(dup.rows[0].id))!, status_note: "already recorded" };
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      const id = await this.nextId(client, "open");
+      await client.query(
+        `INSERT INTO open_questions (id, question, notes, area, scope, source, source_ref, recorded_by, embedding)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [id, input.question, input.notes ?? null, area.name, input.scope, input.source ?? null, input.source_ref ?? null, by, toPgVector(embedding)],
+      );
+      await client.query("COMMIT");
+      return (await this.getOpenQuestion(id))!;
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getOpenQuestion(id: string): Promise<OpenQuestion | null> {
+    const r = await this.db.query<OpenQuestion>(`SELECT ${OPEN_COLUMNS} FROM open_questions WHERE id = $1`, [id]);
+    return r.rows[0] ?? null;
+  }
+
+  async listOpenQuestions(status = "open"): Promise<OpenQuestion[]> {
+    return (await this.db.query<OpenQuestion>(`SELECT ${OPEN_COLUMNS} FROM open_questions WHERE status = $1 ORDER BY id`, [status])).rows;
+  }
+
+  /** Closes an open question: decided (by a ruling) or dropped. */
+  async closeOpenQuestion(id: string, how: { ruling_id?: string; dropped?: boolean }): Promise<OpenQuestion> {
+    if (!how.ruling_id && !how.dropped) throw new HttpError(400, "Give the ruling that decided it, or drop it");
+    if (how.ruling_id && !(await this.getRuling(how.ruling_id))) throw new HttpError(404, `No ruling ${how.ruling_id}`);
+    const r = await this.db.query(
+      `UPDATE open_questions SET status = $2, ruling_id = $3, closed_at = now() WHERE id = $1 AND status = 'open'`,
+      [id, how.dropped ? "dropped" : "decided", how.ruling_id ?? null],
+    );
+    if (r.rowCount === 0) throw new HttpError(404, `No open question ${id}`);
+    return (await this.getOpenQuestion(id))!;
+  }
+
+  private async nearestOpenQuestion(embedding: number[]): Promise<(OpenQuestion & { similarity: number }) | null> {
+    const r = await this.db.query<OpenQuestion & { similarity: number }>(
+      `SELECT ${OPEN_COLUMNS}, round((1 - (embedding <=> $1))::numeric, 3)::float AS similarity
+       FROM open_questions WHERE status = 'open' AND (1 - (embedding <=> $1)) >= $2
+       ORDER BY embedding <=> $1 LIMIT 1`,
+      [toPgVector(embedding), this.config.retrieval.near],
+    );
+    return r.rows[0] ?? null;
   }
 
   // --- glossary and ADRs ---------------------------------------------------
@@ -841,12 +1025,13 @@ export class DecisionService {
   }
 
   /** Gap-free ids: the counter row is updated in the caller's transaction, so a rollback returns the number. */
-  private async nextId(client: { query: Db["query"] }, kind: "precedent" | "rule" | "conflict"): Promise<string> {
+  private async nextId(client: { query: Db["query"] }, kind: "precedent" | "rule" | "conflict" | "open"): Promise<string> {
     const name = kind === "precedent" ? "ruling" : kind;
     const r = await client.query<{ value: string }>(`UPDATE counters SET value = value + 1 WHERE name = $1 RETURNING value`, [name]);
     const n = String(r.rows[0]!.value);
     if (kind === "rule") return `R-${n.padStart(3, "0")}`;
     if (kind === "conflict") return `C-${n.padStart(3, "0")}`;
+    if (kind === "open") return `O-${n.padStart(3, "0")}`;
     return `D-${n.padStart(4, "0")}`;
   }
 }

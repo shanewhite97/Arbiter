@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { askInput, answerInput, logInput, proposeInput, conflictInput } from "./service.js";
+import { askInput, answerInput, logInput, proposeInput, conflictInput, openQuestionInput } from "./service.js";
 import { DISCOVERY_PROMPT } from "./discovery.js";
 import { z } from "zod";
 
@@ -18,6 +18,11 @@ export interface AgentApi {
   importGlossary(markdown: string, source?: string): Promise<unknown>;
   listConflicts(): Promise<unknown>;
   exportAdr(opts: { scope?: string; ids?: string[]; title?: string }): Promise<string>;
+  getRuling(id: string): Promise<unknown>;
+  pendingDocUpdates(): Promise<unknown>;
+  markDocUpdated(conflictId: string): Promise<unknown>;
+  recordOpenQuestion(input: unknown): Promise<unknown>;
+  listOpenQuestions(): Promise<unknown>;
 }
 
 export const SERVER_INSTRUCTIONS = `Arbiter holds this project's past decisions and answers questions from them.
@@ -136,6 +141,58 @@ export function registerTools(server: McpServer, api: AgentApi): void {
       annotations: { readOnlyHint: true },
     },
     async (args) => ({ content: [{ type: "text" as const, text: await api.exportAdr(args) }] }),
+  );
+  server.registerTool(
+    "get_ruling",
+    {
+      title: "Get a ruling by id",
+      description: "Read one ruling in full (answer, reason, context, status, what it supersedes) by its id, such as D-0133 or R-005.",
+      inputSchema: { id: z.string().regex(/^[DR]-\d+$/) },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ id }) => json(await api.getRuling(id)),
+  );
+  server.registerTool(
+    "pending_doc_updates",
+    {
+      title: "List docs to bring in line",
+      description:
+        "Docs and code that must change to match conflicts the owner has settled, each with the ruling to follow. " +
+        "Change only what's needed, show the diff, and call mark_doc_updated for each once it's committed.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => json(await api.pendingDocUpdates()),
+  );
+  server.registerTool(
+    "mark_doc_updated",
+    {
+      title: "Mark a doc update done",
+      description: "Record that the doc or code named by a settled conflict now matches its ruling.",
+      inputSchema: { conflict_id: z.string() },
+    },
+    async ({ conflict_id }) => json(await api.markDocUpdated(conflict_id)),
+  );
+  server.registerTool(
+    "record_open_question",
+    {
+      title: "Record an open question",
+      description:
+        "Record a question the team has deliberately left undecided, with what has been considered so far. " +
+        "Later asks about it are told it's open instead of drawing a blank. Not a ruling.",
+      inputSchema: openQuestionInput.shape,
+    },
+    async (args) => json(await api.recordOpenQuestion(args)),
+  );
+  server.registerTool(
+    "list_open_questions",
+    {
+      title: "List open questions",
+      description: "Questions the team knows are undecided.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => json(await api.listOpenQuestions()),
   );
   server.registerPrompt(
     "discover",

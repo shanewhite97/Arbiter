@@ -176,7 +176,11 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | `rulings list [--status proposed]` | Read the ledger |
 | `rulings add -q <question> -a <answer> -w <why> [--rule]` | Record a ruling or an approved rule directly |
 | `rulings confirm <id>` | Accept a proposed ruling or a model answer as precedent |
-| `rulings overrule <id> -a <answer> -w <why>` | Replace a ruling; the old one is kept as superseded |
+| `rulings overrule <id> -a <answer> -w <why>` | Replace a ruling; the old one is kept as superseded. A rule stays a rule |
+| `rulings retract <id> -w <why>` | Withdraw a ruling without replacing it (such as a test ruling) |
+| `rulings show <id>` | One ruling in full |
+| `open list` / `open add <question>` / `open close <id>` | Questions deliberately left undecided |
+| `doc-updates` | Docs and code that must change to match settled conflicts |
 | `search <text>` | Search rulings and terms |
 | `stats` | Ask rate and ledger counts |
 | `verify <receipt>` | Check a receipt against the log |
