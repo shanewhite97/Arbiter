@@ -14,12 +14,20 @@ Every changed file is placed in an area. Renames count on both sides. **Paths th
 - If an ask is still waiting for a person, the check shows **in progress** until they answer.
 - Otherwise the check **fails**, listing the areas and files. The owner can approve the PR in Arbiter instead.
 - Advise areas are listed but never block.
+- When the receipts cover every area and the review agent is on, it then checks the diff itself (see below).
 
 **A person's PR** (an account listed under `review.people`):
 
 - If any of its commits carries an agent's marker (by default Claude Code's `Co-Authored-By: Claude ... <noreply@anthropic.com>` line, or similar lines from other agents, set in `review.agent_markers`), an agent helped write it, so it follows agent rules instead. An agent could remove the marker, so this check only ever makes the gate stricter.
 
 - People don't have to ask first. If the PR changes an Enforce area, the check waits until the area's owner confirms the decisions in Arbiter. Add `-d "<decision>"` for each decision it makes, so it becomes a ruling and nothing drifts.
+
+**The review agent** (`review.model`, off until you turn it on). A model reads the diff in Enforce and Advise areas and lists the decisions it makes. For each one it names the ask or ruling that settles it, or says nothing does, or names a ruling it goes against. Arbiter checks every claim against its own data: a decision counts as covered only if it names an ask the PR cites with a valid receipt, or an active ruling, in the same area. So an ask about fonts doesn't cover a change to prices in the same area.
+
+- **An agent's PR:** a decision in an Enforce area that nothing settles, or that goes against a ruling, holds the check at **in progress**, with the decisions listed. The agent asks about each and adds the receipts in a new commit, or the owner approves with `-d` for each decision. In Advise areas they're shown but don't block.
+- **A person's PR:** the list appears on the check with a ready-made `arbiter prs approve ... -d "..."` line, so the owner confirms each decision as a ruling.
+- **It can only make the check stricter.** The diff is written by the agent being judged and may contain text aimed at the reviewer, so the model's answer can only hold a PR back, never pass a PR that the rules fail. If it can't run (no key, an API error, a refusal), or an Enforce file has no diff to read (binary or very large), or the diff is over `max_diff_chars`, a person looks instead.
+- It runs once per commit, and only on a PR the rules already pass, so a failing PR costs nothing.
 
 **Approvals are for one commit.** A new push gets judged again and needs a new approval. An approval only counts if the person who gave it owns every area that needs one.
 
@@ -57,6 +65,15 @@ review:
     shanewhite97: human:S
 ```
 
+To turn on the review agent, create an API key in the Claude Console (platform.claude.com → API Keys) and save it in WSL as `~/.config/arbiter/anthropic.key`, with `chmod 600`. Docker Compose mounts that folder, so Arbiter finds it. Then add to the `review:` section:
+
+```yaml
+  model:
+    enabled: true
+    # model: claude-opus-5-5   # the default
+    # effort: high             # low, medium, high, xhigh or max
+```
+
 Then restart: `docker compose up -d --build`. The logs (`docker compose logs -f arbiter`) show `Reviewing PRs in ...`.
 
 ### 3. A first check
@@ -81,6 +98,7 @@ Then run `arbiter posture`. It should report no problems.
 ## Limits in the POC
 
 - **Who is a person:** Arbiter decides from the GitHub account that opened the PR. If an agent pushes to a person's PR, the person flow still applies, but the person confirms the decisions themselves. Agents get their own GitHub identity in the isolation step.
-- **Coverage is per area:** one receipt in an area covers any change in it within that PR. Matching the diff against what was asked comes with the review agent.
+- **Coverage is per area without the review agent:** one receipt in an area covers any change in it within that PR. With the review agent on, each decision needs its own cover.
+- **The review agent can miss things.** A decision it doesn't list isn't checked. Spot checks (in the learning step) will measure how often that happens.
 - **Bypass actors:** GitHub may only show a ruleset's bypass list to admins. If the app can't see it, Arbiter can't tell you if someone was added. Keep the bypass list empty.
 - **Arbiter must be running.** While your PC is off, checks stay as they were, and new PRs wait.

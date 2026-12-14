@@ -80,8 +80,12 @@ export class GitHubForge implements Forge {
   }
 
   async pullFiles(repo: string, number: number): Promise<ChangedFile[]> {
-    const files = await this.pages<{ filename: string; previous_filename?: string }>(repo, `/repos/${repo}/pulls/${number}/files`);
-    return files.map((f) => ({ path: f.filename, ...(f.previous_filename ? { previous_path: f.previous_filename } : {}) }));
+    const files = await this.pages<{ filename: string; previous_filename?: string; patch?: string }>(repo, `/repos/${repo}/pulls/${number}/files`);
+    return files.map((f) => ({
+      path: f.filename,
+      ...(f.previous_filename ? { previous_path: f.previous_filename } : {}),
+      ...(f.patch !== undefined ? { patch: f.patch } : {}),
+    }));
   }
 
   async pullCommits(repo: string, number: number): Promise<Commit[]> {
