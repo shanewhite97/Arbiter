@@ -91,6 +91,8 @@ export interface DriftReport {
   remaining: number;
   too_large: string[];
   conflicts: { id: string; path: string; ruling_id: string }[];
+  /** Doc updates marked done whose contradiction is still on the branch: back on the pending list. */
+  reopened: { id: string; path: string; ruling_id: string }[];
   /** Findings already reported (open, settled or dismissed). */
   known: number;
   /** Findings dropped because they named a ruling it wasn't given or quoted text that isn't in the file. */
@@ -132,7 +134,7 @@ export class DriftCheck {
   }
 
   private async runRepo(repo: string, branch: string, all: Ruling[], opts: DriftOptions): Promise<DriftReport> {
-    const report: DriftReport = { repo, checked: [], unchanged: 0, remaining: 0, too_large: [], conflicts: [], known: 0, unverified: 0, errors: [] };
+    const report: DriftReport = { repo, checked: [], unchanged: 0, remaining: 0, too_large: [], conflicts: [], reopened: [], known: 0, unverified: 0, errors: [] };
     const include = this.config.drift.include.map(globToRegExp);
     const exclude = this.config.drift.exclude.map(globToRegExp);
     const only = (opts.only ?? []).map(globToRegExp);
@@ -221,9 +223,22 @@ export class DriftCheck {
         continue;
       }
       const fingerprint = sha([repo, path, ruling.id, quote].join("\n"));
-      const known = await this.db.query(`SELECT 1 FROM conflicts WHERE fingerprint = $1`, [fingerprint]);
-      if (known.rowCount) {
-        report.known++;
+      const known = await this.db.query<{ id: string; status: string; action: string | null; updated: string | null }>(
+        `SELECT id, status, resolution->>'action' AS action, artifact_updated_at AS updated FROM conflicts WHERE fingerprint = $1`,
+        [fingerprint],
+      );
+      if (known.rows[0]) {
+        const k = known.rows[0];
+        // Marked as fixed, but the contradiction is still on the branch: the fix never
+        // merged, or missed. Put the doc update back on the pending list.
+        if (k.status === "resolved" && k.updated && ["fix_artifact", "reject_and_fix"].includes(k.action ?? "")) {
+          await this.db.query(`UPDATE conflicts SET artifact_updated_at = NULL, artifact_updated_by = NULL WHERE id = $1`, [k.id]);
+          // A fresh receipt for the next attempt: the old one may be bound to a PR that merged without the fix.
+          await this.db.query(`DELETE FROM doc_update_asks WHERE conflict_id = $1`, [k.id]);
+          report.reopened.push({ id: k.id, path, ruling_id: ruling.id });
+        } else {
+          report.known++;
+        }
         continue;
       }
       const line = lineOf(text, f.quote);
@@ -267,6 +282,10 @@ export function renderDriftReport(r: DriftReport): string {
     for (const c of r.conflicts) lines.push(`  ${c.id}: ${c.path} vs ${c.ruling_id}`);
   } else {
     lines.push("No new contradictions.");
+  }
+  if (r.reopened.length) {
+    lines.push(`${r.reopened.length} doc update(s) were marked done but the text is still there, so they're pending again (\`arbiter doc-updates\`):`);
+    for (const c of r.reopened) lines.push(`  ${c.id}: ${c.path} vs ${c.ruling_id}`);
   }
   if (r.known) lines.push(`${r.known} finding(s) were already reported.`);
   if (r.unverified) lines.push(`${r.unverified} finding(s) dropped: the model named a ruling it wasn't given or quoted text that isn't in the file.`);

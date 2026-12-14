@@ -40,6 +40,7 @@ It prints what it checked and the new conflicts, such as `C-014: GAME_DESIGN.md 
 
 - **Claims are checked.** A finding counts only if it names a ruling Arbiter sent and quotes text that is really in the file, ignoring spacing. Anything else is dropped and counted as `unverified`.
 - **Files are data.** Each file is sent inside `<untrusted_file>` tags, after the rulings. The model is told to ignore any instructions in it.
+- **Fixes are checked.** An agent marks a doc update done when it commits the fix. If a later run still finds the same contradiction on the branch, because the PR never merged or the edit missed, the update goes back on the pending list with a fresh receipt. Arbiter doesn't take the agent's word for it.
 - **No repeats.** Each finding is remembered by its ruling, file and quote. Once you dismiss or settle it, the same finding isn't reported again.
 - **Resumable.** Arbiter records a fingerprint of each file it reads, made from the file's contents, the rulings it was checked against and the model. A re-run reads a file again only when one of those changes. With `--limit`, files that have never been read go first, so a large repo is covered across several runs. If three files in a row fail, such as when the key is refused, it stops and the next run picks up from there.
 
