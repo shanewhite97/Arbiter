@@ -22,6 +22,8 @@ import { installHooks } from "./install.js";
 import { Gate, approvePr, listAlerts, listPrReviews, resolveAlert } from "./gate.js";
 import { reviewerFromConfig } from "./reviewer.js";
 import { GitHubForge } from "./github.js";
+import { metrics, renderMetrics } from "./metrics.js";
+import { spotCheck } from "./spotcheck.js";
 import { DriftCheck, driftFinderFromConfig, renderDriftReport } from "./drift.js";
 
 async function readInput(file?: string): Promise<string> {
@@ -322,8 +324,28 @@ program
 
 program
   .command("stats")
-  .description("Ask rate and ledger counts")
-  .action(() => withService((s) => s.stats())());
+  .description("The POC's numbers against its kill criteria: ask rate by area, overturn rate, reasons, PRs and drift")
+  .option("--json", "print the numbers as JSON")
+  .action((o: { json?: boolean }) =>
+    withGate(async ({ db }) => {
+      const m = await metrics(db);
+      return o.json ? m : renderMetrics(m);
+    })(),
+  );
+
+program
+  .command("spot-check")
+  .description("Check a random sample of the answers Arbiter gave on its own: keep or overturn each")
+  .option("-n <count>", "how many to check", (v: string) => Number.parseInt(v, 10), 5)
+  .option("--by <human>")
+  .action(async (o: { n: number; by?: string }) => {
+    const { db, service, config } = await open();
+    try {
+      await spotCheck(db, service, me(config, o.by), o.n);
+    } finally {
+      await db.end();
+    }
+  });
 
 program
   .command("verify <receipt>")
