@@ -17,8 +17,8 @@ const DUPLICATE_SIMILARITY = 0.97;
 export const askInput = z.object({
   question: z.string().min(3).describe("The choice to make, as a question. One choice per ask."),
   options: z.array(z.string().min(1)).default([]).describe("The options you are choosing between, if there is a fixed set."),
-  area: z.string().optional().describe("Area name from the Arbiter settings. Leave out to infer it from paths."),
-  paths: z.array(z.string()).default([]).describe("Files this choice affects, relative to the repo root. Used to find the area."),
+  area: z.string().optional().describe("Area name from the Arbiter settings. Only for questions that touch no files: when paths match an area, the paths decide."),
+  paths: z.array(z.string()).default([]).describe("Files this choice affects, relative to the repo root. Always give them when you know them: they decide the area, and a receipt only covers files in its area."),
   stakes: z.enum(STAKES).optional().describe("low, medium, high or critical. Defaults to the area's stakes."),
   task: z.string().optional().describe("The task you are working on, in a few words."),
   context: z.string().optional().describe("Anything a person would need to answer well."),

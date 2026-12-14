@@ -25,6 +25,13 @@ async function teach(question: string, answer: string, area = "ui") {
 }
 
 describe("ask", () => {
+  it("lets the files decide the area over a guessed area name", async () => {
+    const r = await service.ask({ question: "Which tick rate?", area: "general", paths: ["src/ui/menu.ts"] }, "agent:claude-code");
+    expect(r.area).toBe("ui");
+    const named = await service.ask({ question: "Which tick rate, again?", area: "art" }, "agent:claude-code");
+    expect(named.area).toBe("art");
+  });
+
   it("escalates a novel question to the area owner, with a receipt and a logged ask", async () => {
     const r = (await service.ask({ question: FONT_Q, options: FONTS, paths: ["src/ui/shop.tsx"] }, AGENT)) as NeedsPerson;
     expect(r).toMatchObject({ status: "needs_person", reason: "novel", owner: "human:S", area: "ui", mode: "enforce", threshold: 0.8 });
