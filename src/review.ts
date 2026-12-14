@@ -88,8 +88,8 @@ async function reviewConflict(
   if (b) console.log(`  [2] ${b.id} (${b.status}): ${b.answer}${b.why ? `\n      why: ${b.why}` : ""}`);
   if (c.artifact) console.log(`\n  Conflicts with: ${c.artifact}`);
   const choices = b
-    ? "[1] keep first  [2] keep second  [o]verrule both  [d]ismiss  [s]kip  [q]uit > "
-    : "[f]ix the doc or code (ruling stands)  [o]verrule the ruling  [d]ismiss  [s]kip  [q]uit > ";
+    ? "[1] keep first  [2] keep second  [e]dit one  [o]verrule both  [d]ismiss (both stand)  [s]kip  [q]uit > "
+    : "[f]ix the doc (ruling stands)  [r]eject the ruling and fix the doc  [e]dit the ruling  [o]verrule  [d]ismiss  [s]kip  [q]uit > ";
   for (;;) {
     const x = (await ask(choices)).toLowerCase();
     if (x === "q") return "quit";
@@ -100,6 +100,24 @@ async function reviewConflict(
       const note = await ask("Note on what to change (optional): ");
       await service.resolveConflict(c.id, { action: "fix_artifact", why: note || undefined }, by);
       console.log(`Recorded. ${c.artifact} needs updating to match ${c.ruling_id}.`);
+    } else if (!b && x === "r") {
+      const note = await ask("What the doc should say instead, or why it's wrong (optional): ");
+      await service.resolveConflict(c.id, { action: "reject_and_fix", why: note || undefined }, by);
+      console.log(`Recorded. ${c.ruling_id} is withdrawn and ${c.artifact} needs fixing.`);
+    } else if (x === "e") {
+      const which = b ? (await ask("Edit which, 1 or 2? ")) : "1";
+      const target = which === "2" ? b : a;
+      if (!target) continue;
+      if (target.status !== "proposed") {
+        console.log(`${target.id} is ${target.status}; active rulings change by overruling (o), not editing.`);
+        continue;
+      }
+      const title = await ask(`Title [${target.title ?? ""}]: `);
+      const answer = await ask(`Answer [${target.answer}]: `);
+      const why = await ask(`Why [${target.why ?? ""}]: `);
+      await service.editProposal(target.id, { title: title || undefined, answer: answer || undefined, why: why || undefined });
+      console.log(`Edited ${target.id}. Now settle the conflict, or dismiss it if both can stand.`);
+      continue;
     } else if (x === "o") {
       const answer = await ask("New answer: ");
       const why = await ask("Why: ");

@@ -65,6 +65,9 @@ describe("reconciliation over HTTP", () => {
     const cid = (await conflict.json()).id;
     expect((await post(`/v1/conflicts/${cid}/resolve`, agentToken, { action: "dismiss" })).status).toBe(403);
     expect((await post(`/v1/conflicts/${cid}/resolve`, humanToken, { action: "fix_artifact" })).status).toBe(200);
+    const updates = await fetch(`${base}/v1/doc-updates`, { headers: { authorization: `Bearer ${agentToken}` } });
+    expect((await updates.json())[0]).toMatchObject({ conflict: cid, artifact: "GLOSSARY.md#bills" });
+    expect((await post(`/v1/rulings/${id}/retract`, agentToken, { why: "test" })).status).toBe(403);
   });
 });
 
@@ -76,7 +79,8 @@ describe("MCP endpoint", () => {
     );
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(tools).toEqual([
-      "answer", "ask", "export_adr", "import_glossary", "list_conflicts", "log_decision", "propose_rulings", "report_conflict", "search", "verify_receipt",
+      "answer", "ask", "export_adr", "get_ruling", "import_glossary", "list_conflicts", "list_open_questions", "log_decision",
+      "mark_doc_updated", "pending_doc_updates", "propose_rulings", "record_open_question", "report_conflict", "search", "verify_receipt",
     ]);
     const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
     expect(prompts).toEqual(["discover"]);

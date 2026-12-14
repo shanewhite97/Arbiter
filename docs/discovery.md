@@ -26,7 +26,7 @@ The agent will:
 3. Propose rulings, each with its question, answer, reason, options weighed, constraints and source. It skips anything the docs call open or provisional.
 4. Report conflicts: a proposal that disagrees with an existing ruling, or two docs that disagree with each other.
 5. Draft a real `areas:` block for `arbiter.config.yaml`.
-6. List the open decisions it skipped, and offer to settle up to 5 with you now.
+6. Record the open decisions it found as **open questions**, so later asks about them are told they're open, and offer to settle up to 5 with you now.
 
 You can also import the glossary yourself:
 
@@ -40,11 +40,19 @@ docker compose exec -T arbiter node dist/cli.js terms import < ~/github/duck-idl
 docker compose exec -it arbiter node dist/cli.js review
 ```
 
-Conflicts come first, then proposals, highest stakes first. For each proposal: **c**onfirm, **e**dit (then confirm), **r**eject or **s**kip. For each conflict, choose which ruling wins, overrule both with a new answer, record that the doc or code needs fixing (the ruling stands), or dismiss it. Press **q** to stop at any time; `review` picks up where you left off.
+Conflicts come first, then proposals, highest stakes first. For each proposal: **c**onfirm, **e**dit (then confirm), **r**eject or **s**kip. For each conflict, choose which ruling wins, edit one side, overrule with a new answer, record that the doc needs fixing (the ruling stands), reject the ruling *and* fix the doc (when the doc presents something undecided as settled), or dismiss it. Press **q** to stop at any time; `review` picks up where you left off.
 
 Rejected proposals are kept and marked rejected, so a later scan won't propose them again.
 
-## 3. Use the real areas
+## 3. Bring the docs in line
+
+Settling a conflict often leaves a doc to change. In the game repo, ask your agent:
+
+> Apply Arbiter's pending doc updates. For each one, change only what's needed to match the ruling, show me the diff, and after committing call mark_doc_updated.
+
+`arbiter doc-updates` shows the same list.
+
+## 4. Use the real areas
 
 Paste the agent's draft `areas:` block into `arbiter.config.yaml`, adjust it, and restart:
 
@@ -52,7 +60,7 @@ Paste the agent's draft `areas:` block into `arbiter.config.yaml`, adjust it, an
 docker compose restart arbiter
 ```
 
-## 4. Generate ADRs
+## 5. Generate ADRs
 
 ADRs are a view of the ledger, generated from rulings that share a scope tag. Don't edit them by hand: change the rulings and generate them again.
 
