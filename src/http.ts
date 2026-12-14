@@ -73,6 +73,9 @@ export function createApp(service: DecisionService): express.Express {
   v1.post("/open-questions", route((req, me) => service.recordOpenQuestion(req.body, me.id)));
   v1.post("/open-questions/:id/close", route((req) =>
     service.closeOpenQuestion(String(req.params.id), { ruling_id: req.body?.ruling_id, dropped: req.body?.dropped }), { people: true }));
+  v1.get("/escalations/:id", route((req, me) => service.getAnswer(String(req.params.id), me.id, Number(req.query.wait ?? 0) || 0)));
+  v1.post("/escalations/:id/confirm", route((req, me) =>
+    service.confirmAnswer(String(req.params.id), me.id, { answer: req.body?.answer, why: req.body?.why }), { people: true }));
   v1.post("/escalations/:id/dismiss", route(async (req) => { await service.dismiss(String(req.params.id)); return { ok: true }; }, { people: true }));
   v1.post("/proposals", route((req, me) => service.propose(req.body, me.id)));
   v1.post("/rulings/:id/reject", route((req, me) => service.reject(String(req.params.id), me.id, req.body?.reason), { people: true }));
@@ -101,6 +104,7 @@ export function createApp(service: DecisionService): express.Express {
     registerTools(server, {
       ask: (i) => service.ask(i as never, me.id),
       answer: (i) => service.answer(i as never, me.id),
+      getAnswer: (id, wait) => service.getAnswer(id, me.id, wait ?? 0),
       logDecision: (i) => service.logDecision(i as never, me.id),
       search: (q) => service.search(q),
       verifyReceipt: (r) => service.verifyReceipt(r),

@@ -48,7 +48,6 @@ export const answerInput = z.object({
   escalation_id: z.string().describe("The escalation_id that ask returned."),
   answer: z.string().min(1).describe("The person's answer, in their words or as the chosen option."),
   why: z.string().min(3).describe("The person's reason. Ask them for it: it is what lets Arbiter answer similar questions later."),
-  decided_by: z.string().regex(/^human:.+/).optional().describe("Who answered, as human:<name>. Defaults to the area's owner."),
   scope: z.array(z.string()).default([]).describe("Optional tags, such as ui or typography."),
   reversible: z.boolean().default(true),
   source: z.string().optional().describe("Link to where the answer was given, if any."),
@@ -56,6 +55,14 @@ export const answerInput = z.object({
   context: decisionContext.optional(),
 });
 export type AnswerInput = z.input<typeof answerInput>;
+
+export type AnswerResult =
+  | { status: "answered"; ruling_id: string; receipt: string; escalation_id: string }
+  | { status: "awaiting_confirmation"; escalation_id: string; next_step: string };
+
+export type EscalationStatus =
+  | { status: "answered"; escalation_id: string; answer: string | null; why: string | null; ruling_id: string | null; answered_by: string | null; receipt?: string }
+  | { status: "waiting" | "awaiting_confirmation" | "dismissed"; escalation_id: string; owner: string; relayed_answer?: string };
 
 export const logInput = z.object({
   question: z.string().min(3).describe("The choice you made without asking, as a question."),
@@ -385,8 +392,9 @@ export class DecisionService {
               `Don't assume an answer. Ask ${who} whether they want to decide it now; if not, avoid depending on it. `
             : "") +
           `Stop and ask ${who} this question in the chat${s.split.length ? ", showing what past rulings said" : ""}. ` +
-          `Ask for their reason too. Then call the answer tool with escalation_id ${escalationId}, their answer and their reason, ` +
-          `and follow the answer.`,
+          `Ask for their reason too. They can answer in Arbiter themselves (\`arbiter answer ${escalationId}\`), or tell you and ` +
+          `you pass it on with the answer tool, which they then confirm. Call get_answer with escalation_id ${escalationId} ` +
+          `(it can wait) to get the answer and its receipt, then follow the answer.`,
       };
     } catch (e) {
       await client.query("ROLLBACK");
@@ -398,8 +406,90 @@ export class DecisionService {
 
   // --- answer an escalation --------------------------------------------------
 
-  async answer(raw: AnswerInput, recordedBy: string): Promise<{ ruling_id: string; receipt: string; escalation_id: string }> {
+  /**
+   * Records an answer to an escalation. Only a person can give a person's
+   * answer (ADR 0002): when a person calls this, the answer becomes a ruling
+   * at once. When an agent passes on an answer, it waits on the escalation
+   * until a person confirms it with confirmAnswer.
+   */
+  async answer(raw: AnswerInput, recordedBy: string): Promise<AnswerResult> {
     const input = answerInput.parse(raw);
+    if (!recordedBy.startsWith("human:")) return this.relayAnswer(input, recordedBy);
+    return this.ruleOnEscalation(input, recordedBy, recordedBy);
+  }
+
+  /** An agent passes on what it says the person answered. Nothing is decided until a person confirms it. */
+  private async relayAnswer(input: z.infer<typeof answerInput>, relayedBy: string): Promise<AnswerResult> {
+    const r = await this.db.query<{ owner: string }>(
+      `UPDATE escalations SET status = 'relayed', relayed = $2, relayed_by = $3, relayed_at = now()
+       WHERE id = $1 AND status IN ('open', 'relayed') RETURNING owner`,
+      [input.escalation_id, JSON.stringify(input), relayedBy],
+    );
+    if (r.rowCount === 0) {
+      const e = await this.db.query<{ status: string }>(`SELECT status FROM escalations WHERE id = $1`, [input.escalation_id]);
+      if (!e.rows[0]) throw new HttpError(404, `No escalation ${input.escalation_id}`);
+      throw new HttpError(409, `Escalation ${input.escalation_id} is already ${e.rows[0].status}`);
+    }
+    const who = r.rows[0]!.owner.replace(/^human:/, "");
+    return {
+      status: "awaiting_confirmation",
+      escalation_id: input.escalation_id,
+      next_step:
+        `Only ${who} can confirm their own answer. Ask them to run \`arbiter confirm ${input.escalation_id}\` ` +
+        `(or \`arbiter review\`). Then call get_answer with this escalation_id to get the receipt. ` +
+        `Until it is confirmed, the answer isn't a ruling and edits in Enforce areas stay blocked.`,
+    };
+  }
+
+  /** A person confirms an answer an agent passed on, optionally changing it. */
+  async confirmAnswer(escalationId: string, by: string, changes: { answer?: string; why?: string } = {}): Promise<AnswerResult> {
+    if (!by.startsWith("human:")) throw new HttpError(403, "Only people can confirm an answer");
+    const e = await this.db.query<{ status: string; relayed: z.infer<typeof answerInput> | null; relayed_by: string | null }>(
+      `SELECT status, relayed, relayed_by FROM escalations WHERE id = $1`, [escalationId],
+    );
+    const row = e.rows[0];
+    if (!row) throw new HttpError(404, `No escalation ${escalationId}`);
+    if (row.status !== "relayed" || !row.relayed) throw new HttpError(409, `Escalation ${escalationId} has no answer waiting to be confirmed (it is ${row.status})`);
+    const input = { ...row.relayed, ...(changes.answer ? { answer: changes.answer } : {}), ...(changes.why ? { why: changes.why } : {}) };
+    return this.ruleOnEscalation(input, by, row.relayed_by ?? by);
+  }
+
+  /** What an agent gets back when it checks on an escalation: the status, and once a person has answered, the answer and a receipt. */
+  async getAnswer(escalationId: string, askedBy: string, waitSeconds = 0): Promise<EscalationStatus> {
+    const deadline = Date.now() + Math.min(Math.max(waitSeconds, 0), 50) * 1000;
+    for (;;) {
+      const r = await this.db.query<{
+        id: string; status: string; ask_id: string; asked_by: string; question: string; options: string[]; ruling_id: string | null;
+        answer: string | null; why: string | null; answered_by: string | null; relayed: { answer: string } | null; owner: string;
+      }>(
+        `SELECT e.id, e.status, e.ask_id, a.asked_by, e.question, e.options, e.ruling_id, r.answer, r.why, e.answered_by, e.relayed, e.owner
+         FROM escalations e JOIN asks a ON a.id = e.ask_id LEFT JOIN rulings r ON r.id = e.ruling_id WHERE e.id = $1`,
+        [escalationId],
+      );
+      const e = r.rows[0];
+      if (!e) throw new HttpError(404, `No escalation ${escalationId}`);
+      if (e.status === "answered") {
+        const mine = e.asked_by === askedBy;
+        return {
+          status: "answered", escalation_id: e.id, answer: e.answer, why: e.why, ruling_id: e.ruling_id, answered_by: e.answered_by,
+          ...(mine ? { receipt: this.receipt(e.ask_id, e.asked_by, e.question, e.options, "ruled", e.answer, e.ruling_id, null) } : {}),
+        };
+      }
+      if (e.status === "dismissed" || Date.now() >= deadline) {
+        const status = e.status === "open" ? "waiting" : e.status === "relayed" ? "awaiting_confirmation" : "dismissed";
+        return {
+          status, escalation_id: e.id, owner: e.owner,
+          ...(e.relayed ? { relayed_answer: e.relayed.answer } : {}),
+        };
+      }
+      await new Promise((res) => setTimeout(res, 1000));
+    }
+  }
+
+  /** Turns an escalation into a ruling. `decidedBy` is always a person here. */
+  private async ruleOnEscalation(
+    input: z.infer<typeof answerInput>, decidedBy: string, recordedBy: string,
+  ): Promise<AnswerResult> {
     const esc = await this.db.query<{ id: string; ask_id: string; owner: string; question: string; options: string[]; area: string; status: string; stakes: Stakes; asked_by: string }>(
       `SELECT e.id, e.ask_id, e.owner, e.question, e.options, e.area, e.status, a.stakes, a.asked_by
        FROM escalations e JOIN asks a ON a.id = e.ask_id WHERE e.id = $1`,
@@ -407,9 +497,7 @@ export class DecisionService {
     );
     const e = esc.rows[0];
     if (!e) throw new HttpError(404, `No escalation ${input.escalation_id}`);
-    if (e.status !== "open") throw new HttpError(409, `Escalation ${e.id} is already ${e.status}`);
-
-    const decidedBy = input.decided_by ?? (recordedBy.startsWith("human:") ? recordedBy : e.owner);
+    if (e.status !== "open" && e.status !== "relayed") throw new HttpError(409, `Escalation ${e.id} is already ${e.status}`);
     const ruling = await this.addRuling(
       {
         question: e.question, answer: input.answer, why: input.why, options: e.options, area: e.area, scope: input.scope,
@@ -419,7 +507,10 @@ export class DecisionService {
       recordedBy,
       e.ask_id,
     );
-    await this.db.query(`UPDATE escalations SET status = 'answered', ruling_id = $1, answered_at = now() WHERE id = $2`, [ruling.id, e.id]);
+    await this.db.query(
+      `UPDATE escalations SET status = 'answered', ruling_id = $1, answered_at = now(), answered_by = $3 WHERE id = $2`,
+      [ruling.id, e.id, decidedBy],
+    );
     // An answer to a recorded open question decides it.
     await this.db.query(
       `UPDATE open_questions SET status = 'decided', ruling_id = $1, closed_at = now()
@@ -428,11 +519,11 @@ export class DecisionService {
     );
     await this.db.query(`UPDATE asks SET ruling_id = $1, answer = $2 WHERE id = $3`, [ruling.id, input.answer, e.ask_id]);
     const receipt = this.receipt(e.ask_id, e.asked_by, e.question, e.options, "ruled", input.answer, ruling.id, null);
-    return { ruling_id: ruling.id, receipt, escalation_id: e.id };
+    return { status: "answered", ruling_id: ruling.id, receipt, escalation_id: e.id };
   }
 
   async dismiss(escalationId: string): Promise<void> {
-    const r = await this.db.query(`UPDATE escalations SET status = 'dismissed' WHERE id = $1 AND status = 'open'`, [escalationId]);
+    const r = await this.db.query(`UPDATE escalations SET status = 'dismissed' WHERE id = $1 AND status IN ('open', 'relayed')`, [escalationId]);
     if (r.rowCount === 0) throw new HttpError(404, `No open escalation ${escalationId}`);
   }
 
@@ -1003,7 +1094,8 @@ export class DecisionService {
         a.result === "answered" ||
         (a.result === "needs_person" && a.esc_status === "answered") ||
         (area.mode === "advise" && a.result === "logged"));
-      const waiting = here.filter((a) => a.result === "needs_person" && a.esc_status === "open").map((a) => a.escalation_id!);
+      const waiting = here.filter((a) => a.result === "needs_person" && (a.esc_status === "open" || a.esc_status === "relayed"))
+        .map((a) => a.escalation_id!);
       let verdict: Verdict = "allow";
       let reason = covered.length ? `Covered by ${covered.map((a) => a.id).join(", ")}.` : "";
       if (area.mode === "record" || area.mode === "off") {
@@ -1011,7 +1103,7 @@ export class DecisionService {
       } else if (!covered.length) {
         verdict = area.mode === "enforce" ? "block" : "warn";
         reason = waiting.length
-          ? `Waiting on a person for ${waiting.join(", ")}. Ask them in the chat and record their answer with the answer tool.`
+          ? `Waiting on a person for ${waiting.join(", ")}. They answer or confirm in Arbiter; then call get_answer for the receipt.`
           : `No ask in the ${area.name} area${input.receipts ? " among the receipts given" : ` in the last ${this.config.enforcement.window_minutes} minutes`}.`;
       }
       areas.push({ area: area.name, mode: area.mode, paths, verdict, covered_by: covered.map((a) => a.id), waiting_on: waiting, reason });
@@ -1025,9 +1117,10 @@ export class DecisionService {
 
   async inbox(owner?: string): Promise<unknown[]> {
     const r = await this.db.query(
-      `SELECT e.id, e.question, e.options, e.area, e.owner, e.split, e.created_at, a.asked_by, a.task, a.stakes
+      `SELECT e.id, e.status, e.question, e.options, e.area, e.owner, e.split, e.created_at, a.asked_by, a.task, a.stakes,
+         e.relayed->>'answer' AS relayed_answer, e.relayed->>'why' AS relayed_why, e.relayed_by
        FROM escalations e JOIN asks a ON a.id = e.ask_id
-       WHERE e.status = 'open' AND ($1::text IS NULL OR e.owner = $1)
+       WHERE e.status IN ('open', 'relayed') AND ($1::text IS NULL OR e.owner = $1)
        ORDER BY e.created_at`,
       [owner ?? null],
     );

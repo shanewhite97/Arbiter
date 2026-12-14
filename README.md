@@ -173,6 +173,7 @@ The CLI is the owner's console. Inside Docker, prefix commands with `docker comp
 | --- | --- |
 | `inbox` | Questions waiting for a person |
 | `answer <escalation_id> -a <answer> -w <why>` | Answer one from the inbox |
+| `confirm <escalation_id> [-a <answer>] [-w <why>]` | Confirm (or correct) an answer an agent passed on for you. `review` shows these first |
 | `rulings list [--status proposed]` | Read the ledger |
 | `rulings add -q <question> -a <answer> -w <why> [--rule]` | Record a ruling or an approved rule directly |
 | `rulings confirm <id>` | Accept a proposed ruling or a model answer as precedent |

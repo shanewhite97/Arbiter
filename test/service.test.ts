@@ -21,7 +21,7 @@ const FONTS = ["pixel-8", "body-sans", "numeric-mono"];
 async function teach(question: string, answer: string, area = "ui") {
   const r = (await service.ask({ question, options: FONTS, area }, AGENT)) as NeedsPerson;
   expect(r.status).toBe("needs_person");
-  return service.answer({ escalation_id: r.escalation_id, answer, why: "All UI text uses pixel-8 for the retro look." }, AGENT);
+  return service.answer({ escalation_id: r.escalation_id, answer, why: "All UI text uses pixel-8 for the retro look." }, "human:S");
 }
 
 describe("ask", () => {
@@ -37,7 +37,7 @@ describe("ask", () => {
     const ruled = await teach(FONT_Q, "pixel-8");
     expect(ruled.ruling_id).toBe("D-0001");
     const ruling = await service.getRuling("D-0001");
-    expect(ruling).toMatchObject({ decided_by: "human:S", recorded_by: AGENT, status: "active", area: "ui" });
+    expect(ruling).toMatchObject({ decided_by: "human:S", status: "active", area: "ui" });
     expect(await service.inbox()).toHaveLength(0);
 
     const again = (await service.ask({ question: FONT_Q, options: FONTS, area: "ui" }, AGENT)) as Answered;
