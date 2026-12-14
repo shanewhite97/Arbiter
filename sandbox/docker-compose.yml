@@ -1,0 +1,27 @@
+# The agent sandbox. Start Arbiter first (docker compose up -d in the repo root),
+# then: docker compose -f sandbox/docker-compose.yml run --rm sandbox
+services:
+  sandbox:
+    build: .
+    env_file: .env
+    # Only the agents network: Arbiter's API is reachable as arbiter:7300,
+    # the database is not.
+    networks: [agents]
+    volumes:
+      # The bot's clone and Claude Code's sign-in survive restarts. Nothing
+      # from your home folder is mounted.
+      - work:/home/agent/work
+      - claude:/home/agent/.claude
+    stdin_open: true
+    tty: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  work:
+  claude:
+
+networks:
+  agents:
+    external: true
+    name: arbiter-agents

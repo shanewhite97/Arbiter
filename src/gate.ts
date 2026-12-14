@@ -205,7 +205,10 @@ export class Gate {
         if (!p.deletion_blocked) problems.push(`Deleting ${branch} isn't blocked.`);
         if (p.bypass_allowed) problems.push(`Someone is allowed to bypass the ruleset on ${branch}.`);
       } catch (e) {
-        problems.push(`Can't read the protection on ${branch}: ${(e as Error).message}. Is the app still installed with read access to administration?`);
+        const msg = (e as Error).message;
+        problems.push(/Upgrade to GitHub|make this repository public/i.test(msg)
+          ? `GitHub's plan doesn't allow rulesets on this private repo, so nothing can be required on ${branch}. It needs GitHub Pro (personal) or Team (organisation), or a public repo.`
+          : `Can't read the protection on ${branch}: ${msg}. Is the app still installed, with read access to administration?`);
       }
 
       const unguarded: string[] = [];

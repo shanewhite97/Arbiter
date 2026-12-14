@@ -160,6 +160,13 @@ describe("posture", () => {
     expect(await listAlerts(db)).toHaveLength(0);
   });
 
+  it("names the plan when GitHub refuses rulesets on a private repo", async () => {
+    forge.protection = async () => {
+      throw new Error("GitHub GET /rules: 403 Upgrade to GitHub Pro or make this repository public to enable this feature.");
+    };
+    expect((await gate.posture())[0]!.problems[0]).toMatch(/GitHub Pro/);
+  });
+
   it("flags direct pushes and merges without a pass, but not history from before the first run", async () => {
     forge.branch = [{ sha: "old", pulls: [] }];
     expect((await gate.posture())[0]!.unguarded_commits).toEqual([]);
