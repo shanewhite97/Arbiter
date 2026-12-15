@@ -101,9 +101,9 @@ program
   .action(async () => {
     const { config, db, service } = await open();
     await migrate(db);
-    const app = createApp(service);
+    const app = createApp(service, db);
     app.listen(config.service.port, config.service.host, () => {
-      console.log(`Arbiter listening on http://${config.service.host}:${config.service.port} (MCP at /mcp, embedder: ${config.embedder})`);
+      console.log(`Arbiter listening on http://${config.service.host}:${config.service.port} (console at /console, MCP at /mcp, embedder: ${config.embedder})`);
       const path = configPath();
       console.log(path ? `Settings from ${path}` : `No settings file found (looked in ${configPaths().join(", ")}); using defaults.`);
     });
