@@ -179,7 +179,19 @@ To run the app with npm instead of in Docker, start only the database with `dock
 
 ## Your console
 
-The CLI is the owner's console. Inside Docker, prefix commands with `docker compose exec arbiter node dist/cli.js`; outside it, use `npm run arbiter --`.
+### In the browser
+
+Open <http://127.0.0.1:7300/console> while Arbiter is running. Sign in with a person's token, made once with:
+
+```bash
+docker compose exec arbiter node dist/cli.js token add human:<you>
+```
+
+The token stays in that browser only (use Sign out to remove it). The console covers the day-to-day work: answer the inbox, settle conflicts and proposed rulings, approve PRs (ticking the decisions to record as rulings), spot-check Arbiter's own answers, search rulings, and see the numbers against the kill criteria under "Is it working?". It is one page that calls the HTTP API below; anything an agent wrote is shown as plain text. Agents' tokens can read it but not settle anything.
+
+### On the command line
+
+The CLI covers everything, including what the browser doesn't (drift scans, promotion, tokens and the gate). Inside Docker, prefix commands with `docker compose exec arbiter node dist/cli.js`; outside it, use `npm run arbiter --`.
 
 | Command | What it does |
 | --- | --- |

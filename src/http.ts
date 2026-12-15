@@ -2,7 +2,12 @@ import express, { type Request, type Response, type NextFunction } from "express
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ZodError } from "zod";
+import { readFileSync } from "node:fs";
+import type { Db } from "./db.js";
+import { approvePr } from "./gate.js";
+import { metrics } from "./metrics.js";
 import { type DecisionService, HttpError } from "./service.js";
+import { uncheckedAnswers } from "./spotcheck.js";
 import { registerTools, SERVER_INSTRUCTIONS } from "./tools.js";
 
 interface Principal {
@@ -12,9 +17,25 @@ interface Principal {
 
 type Handler = (req: Request, me: Principal) => Promise<unknown>;
 
-export function createApp(service: DecisionService): express.Express {
+/** The owner's web console: one static page that calls the API below with a person's token. */
+const CONSOLE = new URL("./console.html", import.meta.url);
+
+export function createApp(service: DecisionService, db?: Db): express.Express {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
+
+  app.get("/", (_req, res) => res.redirect("/console"));
+  app.get("/console", (_req, res) => {
+    // Everything the page shows comes from the API; agents write some of it, so the page
+    // only ever inserts it as text, and nothing else may run or frame it.
+    res.set({
+      "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "cache-control": "no-store",
+    });
+    res.type("html").send(readFileSync(CONSOLE, "utf8"));
+  });
 
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
@@ -95,6 +116,24 @@ export function createApp(service: DecisionService): express.Express {
       sendError(res, e);
     }
   });
+  if (db) {
+    v1.get("/metrics", route(() => metrics(db)));
+    v1.get("/prs", route(async () => (await db.query(
+      `SELECT DISTINCT ON (r.repo, r.number) r.repo, r.number, r.head_sha, r.author, r.title, r.url, r.state, r.verdict, r.summary, r.posted_at,
+         d.decisions, o.state AS outcome,
+         (SELECT a.approved_by FROM pr_approvals a WHERE a.repo = r.repo AND a.number = r.number AND a.head_sha = r.head_sha ORDER BY a.id DESC LIMIT 1) AS approved_by
+       FROM pr_reviews r
+       LEFT JOIN pr_decisions d ON d.repo = r.repo AND d.number = r.number AND d.head_sha = r.head_sha
+       LEFT JOIN pr_outcomes o ON o.repo = r.repo AND o.number = r.number
+       ORDER BY r.repo, r.number DESC, r.posted_at DESC
+       LIMIT 100`,
+    )).rows));
+    v1.post("/prs/approve", route((req, me) =>
+      approvePr(db, service, String(req.body?.pr ?? ""), me.id, String(req.body?.why ?? ""), {
+        decisions: Array.isArray(req.body?.decisions) ? req.body.decisions.map(String) : [],
+      }), { people: true }));
+    v1.get("/spot-check", route((req) => uncheckedAnswers(db, Math.min(Number(req.query.n ?? 5) || 5, 50)), { people: true }));
+  }
   app.use("/v1", v1);
 
   // MCP over Streamable HTTP, stateless: a fresh server per request, bound to the caller.
