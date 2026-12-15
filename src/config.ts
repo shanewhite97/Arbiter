@@ -93,6 +93,16 @@ const configSchema = z.object({
         .prefault({}),
     })
     .prefault({}),
+  // Rule promotion: `arbiter rulings promote` looks for groups of at least
+  // min_rulings rulings in one area that are this similar, and drafts a rule
+  // for each with the review agent's model. Rules stay proposals until confirmed.
+  promotion: z
+    .object({
+      min_rulings: z.number().int().min(2).default(3),
+      similarity: z.number().min(0).max(1).default(0.75),
+      max_group: z.number().int().min(3).default(12),
+    })
+    .prefault({}),
   // The drift check: `arbiter drift` reads these files on each governed repo's
   // branch and reports text that contradicts an active ruling. Uses the review
   // agent's model and key (review.model).
