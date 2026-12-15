@@ -22,6 +22,7 @@ export interface Candidate {
 export interface ScoreParams {
   near: number; // similarity below which a ruling is not evidence
   ruleMatch: number; // similarity at which a rule covers the question
+  rulingMatch?: number; // similarity at which one ruling settles the question on its own
 }
 
 export interface SplitEntry {
@@ -33,7 +34,7 @@ export interface SplitEntry {
 export interface Score {
   answer: string | null;
   confidence: number;
-  basis: "rule" | "precedents" | "none";
+  basis: "rule" | "ruling" | "matched" | "precedents" | "none";
   novel: boolean;
   agreement: number | null;
   support: number | null;
@@ -43,6 +44,12 @@ export interface Score {
 }
 
 export const RULE_CONFIDENCE = 0.97;
+/**
+ * One person's ruling worded (nearly) the same way, or one a model judged to
+ * settle the question. Enough for low and medium stakes (bars 0.5 and 0.8),
+ * not for high (0.95), where a person is still asked.
+ */
+export const RULING_CONFIDENCE = 0.9;
 const SUPPORT_RATE = 2;
 
 export function normalise(s: string): string {
@@ -93,6 +100,18 @@ export function score(candidates: Candidate[], options: string[], p: ScoreParams
     }
   }
 
+  // One ruling that asks the same thing settles it: it is the owner's own
+  // answer. Any close ruling that answered differently sends it to a person.
+  const direct = p.rulingMatch !== undefined
+    ? near.find((c) => c.similarity >= p.rulingMatch! && matchOption(c.answer, options) !== null)
+    : undefined;
+  if (direct) {
+    const directAnswer = matchOption(direct.answer, options)!;
+    if (split.every((g) => normalise(g.answer) === normalise(directAnswer))) {
+      return { ...base, answer: directAnswer, confidence: Math.max(RULING_CONFIDENCE, precedentConfidence(split)), basis: "ruling", novel: false, agreement: 1, support: 1 };
+    }
+  }
+
   const top = split[0];
   if (!top) {
     // Close rulings exist, but none answered with one of the offered options.
@@ -115,4 +134,12 @@ export function score(candidates: Candidate[], options: string[], p: ScoreParams
 
 function round(x: number): number {
   return Math.round(x * 1000) / 1000;
+}
+
+function precedentConfidence(split: SplitEntry[]): number {
+  const top = split[0];
+  if (!top) return 0;
+  const total = split.reduce((s, g) => s + g.weight, 0);
+  const agreement = total > 0 ? top.weight / total : 0;
+  return round((1 - Math.exp(-SUPPORT_RATE * top.weight)) * agreement ** 3);
 }

@@ -202,6 +202,7 @@ The CLI covers everything, including what the browser doesn't (drift scans, prom
 | `rulings add -q <question> -a <answer> -w <why> [--rule]` | Record a ruling or an approved rule directly |
 | `rulings confirm <id>` | Accept a proposed ruling or a model answer as precedent |
 | `rulings overrule <id> -a <answer> -w <why>` | Replace a ruling; the old one is kept as superseded. A rule stays a rule |
+| `rulings paraphrase [--limit n]` | Write other wordings of rulings' questions so reworded asks are matched (the server also does this in the background; see [docs/matching.md](docs/matching.md)) |
 | `rulings promote [--limit n]` | Find groups of similar rulings and propose a general rule for each (uses the review model). Confirm them in `review` |
 | `rulings retract <id> -w <why>` | Withdraw a ruling without replacing it (such as a test ruling) |
 | `rulings show <id>` | One ruling in full |
