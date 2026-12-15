@@ -205,6 +205,12 @@ export class Gate {
         };
       }
       const waiting = blocked.filter((a) => a.waiting_on.length);
+      // Nothing was asked, but the owner may still approve. The review agent
+      // lists what the change decides, so each decision can become a ruling
+      // instead of the approval passing it through unrecorded.
+      const review = this.reviewer ? await this.reviewPr(pr, files, r.areas) : null;
+      const found = review && !review.error ? [...review.held, ...review.notes, ...review.covered] : [];
+      const suggested = found.filter((f) => f.decision && !f.covered);
       return {
         state: waiting.length === blocked.length ? "waiting" : "fail", flow, areas: r.areas,
         title: waiting.length === blocked.length ? "Waiting for a person's answer" : `${blocked.length} area(s) changed without asking`,
@@ -216,8 +222,11 @@ export class Gate {
           ...blocked.map((a) => `- ${where(a)}: ${a.reason}`),
           ...notes.map((a) => `- ${where(a)}: no ask (Advise, so not blocking)`),
           ...bad,
+          ...(found.length ? ["", "Decisions the review agent found:", ...found.map((f) => `- ${f.line}`)] : []),
           "",
-          `The owner can also approve this commit in Arbiter: \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"\`.`,
+          suggested.length
+            ? `The owner can also approve this commit in Arbiter, recording each decision as a ruling: \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"${suggested.map((d) => ` -d "${d.decision!.replace(/"/g, "'")}"`).join("")}\`.`
+            : `The owner can also approve this commit in Arbiter: \`arbiter prs approve ${pr.repo}#${pr.number} -w "<why>"\`.`,
         ].join("\n"),
       };
     }
