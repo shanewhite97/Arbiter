@@ -46,6 +46,7 @@ export interface ReviewInput {
 
 export const decisionSchema = z.object({
   summary: z.string().describe("The decision, in one sentence, as a choice that was made. For example: 'Enemies drop gold on death'."),
+  question: z.string().describe("The question this decision answers, as an agent would ask it before making the change. For example: 'What do enemies drop on death?'"),
   paths: z.array(z.string()).describe("Files in the diff where this decision is made."),
   covered_by: z.string().nullable().describe("The id of the ask or ruling that already settles this decision, or null if none does."),
   conflicts_with: z.string().nullable().describe("The id of an active ruling this decision goes against, or null."),
