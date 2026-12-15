@@ -241,7 +241,10 @@ rulings
   .option("--limit <n>", "at most n rulings this run", (v: string) => Number.parseInt(v, 10), 500)
   .action((o: { limit: number }) =>
     withService(async (s) => {
-      const r = await s.paraphrasePending(o.limit);
+      const r = await s.paraphrasePending(o.limit, {
+        concurrency: 4,
+        progress: (done, total) => { if (done % 10 === 0 || done === total) console.log(`${done}/${total} ruling(s)`); },
+      });
       return r.rulings ? `Wrote ${r.phrasings} wording(s) for ${r.rulings} ruling(s).` : "Every ruling already has its wordings (or review.model is off).";
     })(),
   );

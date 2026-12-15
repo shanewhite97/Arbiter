@@ -115,3 +115,18 @@ describe("other wordings of a ruling", () => {
     expect(l.rows).toEqual([{ from_id: ans.ruling_id, rel: "restates", to_id: r.id }]);
   });
 });
+
+describe("the paraphrase job", () => {
+  it("releases rulings it didn't reach when the model fails, for the next run", async () => {
+    const r = await ruleDefault();
+    const failing = new FakeMatcher();
+    failing.paraphrase = async () => { throw new ReviewError("the Anthropic API returned 529"); };
+    const s2 = new DecisionService(db, config, new HashEmbedder(), Ed25519Signer.generate(), failing);
+    expect(await s2.paraphrasePending(10)).toEqual({ rulings: 0, phrasings: 0 });
+    matcher.wordings = [NEW_SAVE_Q];
+    const seen: number[] = [];
+    expect(await service.paraphrasePending(10, { concurrency: 3, progress: (d) => seen.push(d) })).toEqual({ rulings: 1, phrasings: 1 });
+    expect(seen).toEqual([1]);
+    expect((await db.query(`SELECT paraphrased_at FROM rulings WHERE id = $1`, [r.id])).rows[0].paraphrased_at).not.toBeNull();
+  });
+});
