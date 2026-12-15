@@ -37,7 +37,7 @@ Every changed file is placed in an area. Renames count on both sides. **Paths th
 
 Arbiter learns from what people do with PRs, not only from answers in the inbox:
 
-- **Approving with `-d`.** Each `-d` becomes a ruling. When it's one of the decisions the review agent listed, the ruling takes that decision's question (such as "What colour are prices in the menu?") and its area, so the next agent asking that question gets your answer.
+- **Approving with `-d`.** Each `-d` becomes a ruling. When it's one of the decisions the review agent listed, the ruling takes that decision's question (such as "What colour are prices in the menu?") and its area, so the next agent asking that question gets your answer. If the decision goes against an active ruling, approving it overrules that ruling (kept as superseded), so the two never stand side by side.
 - **Merged PRs.** When a PR Arbiter reviewed is merged, each decision the review agent found that nothing settled, and that you didn't record with `-d`, becomes a **proposed** ruling. Confirm, edit or reject it in `arbiter review`. This catches decisions in Advise areas and in PRs approved without `-d`.
 - **Corrections.** If a merged PR went against an active ruling, because you approved it or it was in an Advise area, Arbiter raises a **conflict** between the ruling and the PR. Settle it in `arbiter review`: overrule the ruling if the PR was right, or fix the code if the ruling was.
 - PRs closed without merging teach nothing. Each PR is learned from once.

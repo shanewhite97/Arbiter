@@ -595,6 +595,14 @@ export async function approvePr(
   const rulings: string[] = [];
   for (const d of opts.decisions ?? []) {
     const match = found.find((f) => same(f.summary, d));
+    // A decision that goes against an active ruling replaces it, so the two
+    // never stand side by side; the old one is kept as superseded.
+    const against = match?.conflicts_with ? await service.getRuling(match.conflicts_with) : null;
+    if (against && against.status === "active") {
+      const r = await service.overrule(against.id, d, why, by, { title: d.slice(0, 80) });
+      rulings.push(r.id);
+      continue;
+    }
     const r = await service.addRuling(
       {
         question: match?.question || `What did ${repo}#${number} decide?`, answer: d, why, title: d.slice(0, 80),
