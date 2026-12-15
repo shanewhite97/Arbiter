@@ -4,6 +4,7 @@ import { parseConfig } from "../src/config.js";
 import type { DecisionService } from "../src/service.js";
 import { DriftCheck, renderDrift, type DriftFinder, type DriftRuling, type Finding, type RepoReader } from "../src/drift.js";
 import { ReviewError } from "../src/reviewer.js";
+import { HashEmbedder } from "../src/embed.js";
 import { freshService, testConfig } from "./helpers.js";
 
 const REPO = "o/game";
@@ -100,10 +101,15 @@ describe("drift check", () => {
 
     expect((await drift.run())[0]).toMatchObject({ checked: [], unchanged: 1 });
 
+    // A new ruling: the unchanged file is checked against it alone.
     await service.addRuling({ question: "How many coins to start?", answer: "50", why: "Quick first purchase.", area: "general" }, "human:S");
+    finder.answers.set("docs/design.md", []);
     const [r] = await drift.run();
-    expect(r).toMatchObject({ checked: ["docs/design.md"], conflicts: [], known: 1 });
-    expect(await service.listConflicts()).toEqual([]);
+    expect(r).toMatchObject({ checked: ["docs/design.md"], conflicts: [], narrowed: 1 });
+    expect(finder.calls.at(-1)!.rulings.map((x) => x.id)).toEqual(["D-0002"]);
+    expect((await drift.run())[0]).toMatchObject({ checked: [], unchanged: 1 });
+
+    finder.answers.set("docs/design.md", [contradiction]);
 
     reader.files.set("docs/design.md", DESIGN + "\nMore text.\n");
     expect((await drift.run())[0]).toMatchObject({ checked: ["docs/design.md"], known: 1 });
@@ -128,6 +134,24 @@ describe("drift check", () => {
     finder.answers.set("docs/design.md", []);
     expect((await drift.run())[0]!.reopened).toEqual([]);
     expect(await service.pendingDocUpdates()).toEqual([]);
+  });
+
+  it("skips an unchanged file when no new ruling is about anything it discusses", async () => {
+    const embedder = new HashEmbedder();
+    // The test embedder hashes words, so it scores lower than the real one.
+    const loose = parseConfig({ ...config, drift: { ...config.drift, relevance: 0.3 } });
+    drift = new DriftCheck(db, service, loose, reader, finder, "fake", () => {}, embedder);
+    reader.files.set("docs/design.md", DESIGN);
+    await drift.run();
+    await service.addRuling({ question: "Which bird is the final boss?", answer: "A heron", why: "Herons hunt ducks.", area: "general" }, "human:S");
+    await service.addRuling({ question: "Which font does all UI text use?", answer: "pixel-8 everywhere", why: "Retro look.", area: "ui" }, "human:S");
+    const [r] = await drift.run();
+    expect(r).toMatchObject({ narrowed: 1 });
+    expect(finder.calls.at(-1)!.rulings.map((x) => x.id)).toEqual(["D-0003"]);
+
+    await service.addRuling({ question: "How loud is the quack sound effect?", answer: "Quiet", why: "Players leave it running.", area: "general" }, "human:S");
+    expect((await drift.run())[0]).toMatchObject({ checked: [], not_relevant: 1 });
+    expect((await drift.run())[0]).toMatchObject({ checked: [], unchanged: 1 });
   });
 
   it("resumes: with a limit, files never read go first and the rest wait for the next run", async () => {

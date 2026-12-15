@@ -3,6 +3,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { type Config, areaForPath, globToRegExp } from "./config.js";
 import type { Db } from "./db.js";
+import type { Embedder } from "./embed.js";
 import { ReviewError, askClaude, readKey } from "./reviewer.js";
 import type { DecisionService, Ruling } from "./service.js";
 
@@ -87,6 +88,10 @@ export interface DriftReport {
   repo: string;
   checked: string[];
   unchanged: number;
+  /** Unchanged files checked only against rulings added since their last read. */
+  narrowed: number;
+  /** Unchanged files skipped because no new ruling is about anything they discuss. */
+  not_relevant: number;
   /** Files left for a later run because of --limit. */
   remaining: number;
   too_large: string[];
@@ -111,6 +116,19 @@ export interface DriftOptions {
 }
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+/** A ruling as a file was checked against it: a new answer means a new check. */
+const rulingKey = (r: DriftRuling) => `${r.id}:${sha(r.answer).slice(0, 12)}`;
+
+function cosine(a: number[], b: number[]): number {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i]! * b[i]!;
+    na += a[i]! * a[i]!;
+    nb += b[i]! * b[i]!;
+  }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
 const squash = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 export class DriftCheck {
@@ -122,6 +140,7 @@ export class DriftCheck {
     private readonly finder: DriftFinder,
     private readonly modelName: string,
     private readonly log: (line: string) => void = () => {},
+    private readonly embedder?: Embedder,
   ) {}
 
   async run(opts: DriftOptions = {}): Promise<DriftReport[]> {
@@ -134,7 +153,7 @@ export class DriftCheck {
   }
 
   private async runRepo(repo: string, branch: string, all: Ruling[], opts: DriftOptions): Promise<DriftReport> {
-    const report: DriftReport = { repo, checked: [], unchanged: 0, remaining: 0, too_large: [], conflicts: [], reopened: [], known: 0, unverified: 0, errors: [] };
+    const report: DriftReport = { repo, checked: [], unchanged: 0, remaining: 0, too_large: [], conflicts: [], reopened: [], narrowed: 0, not_relevant: 0, known: 0, unverified: 0, errors: [] };
     const include = this.config.drift.include.map(globToRegExp);
     const exclude = this.config.drift.exclude.map(globToRegExp);
     const only = (opts.only ?? []).map(globToRegExp);
@@ -143,21 +162,34 @@ export class DriftCheck {
     );
 
     const seen = new Map(
-      (await this.db.query<{ path: string; fingerprint: string }>(`SELECT path, fingerprint FROM drift_scans WHERE repo = $1`, [repo])).rows
-        .map((r) => [r.path, r.fingerprint]),
+      (await this.db.query<{ path: string; fingerprint: string; rulings: string[] | null }>(
+        `SELECT path, fingerprint, rulings FROM drift_scans WHERE repo = $1`, [repo],
+      )).rows.map((r) => [r.path, r]),
     );
-    // Files never read come first, so a large repo is covered across runs before any file is re-read.
-    const todo: { path: string; sha: string; size: number; rulings: DriftRuling[]; fingerprint: string }[] = [];
+    type Todo = { path: string; sha: string; size: number; rulings: DriftRuling[]; keys: string[]; fingerprint: string; onlyNew: boolean };
+    const todo: Todo[] = [];
     for (const f of files) {
       const rulings = this.rulingsFor(f.path, all);
-      const fingerprint = sha([f.sha, this.modelName, ...rulings.map((r) => `${r.id}:${r.answer}`)].join("\n"));
-      if (!opts.all && seen.get(f.path) === fingerprint) {
-        report.unchanged++;
+      const keys = rulings.map(rulingKey);
+      const fingerprint = sha([f.sha, this.modelName].join("\n"));
+      const prev = seen.get(f.path);
+      if (opts.all || !prev || prev.fingerprint !== fingerprint || !prev.rulings) {
+        todo.push({ ...f, rulings, keys, fingerprint, onlyNew: false });
         continue;
       }
-      todo.push({ ...f, rulings, fingerprint });
+      // The file hasn't changed since it was read: only rulings it hasn't been checked against matter.
+      const before = new Set(prev.rulings);
+      const added = rulings.filter((r) => !before.has(rulingKey(r)));
+      if (!added.length) {
+        report.unchanged++;
+        if (keys.length !== prev.rulings.length) await this.saveRulings(repo, f.path, keys);
+        continue;
+      }
+      todo.push({ ...f, rulings: added, keys, fingerprint, onlyNew: true });
     }
-    todo.sort((a, b) => Number(seen.has(a.path)) - Number(seen.has(b.path)));
+    // Files never read come first, so a large repo is covered across runs before any file is re-read.
+    const rank = (t: Todo) => (!seen.has(t.path) ? 0 : t.onlyNew ? 2 : 1);
+    todo.sort((a, b) => rank(a) - rank(b));
     const batch = opts.limit === undefined ? todo : todo.slice(0, opts.limit);
     report.remaining = todo.length - batch.length;
 
@@ -173,13 +205,23 @@ export class DriftCheck {
           report.too_large.push(f.path);
           continue;
         }
-        this.log(`Checking ${repo}:${f.path} against ${f.rulings.length} ruling(s)`);
-        const { findings, model } = await this.finder.find({ repo, path: f.path, text, rulings: f.rulings });
-        const reported = await this.record(repo, f.path, text, f.rulings, findings, report);
+        let rulings = f.rulings;
+        if (f.onlyNew) {
+          rulings = await this.relevant(text, rulings);
+          if (!rulings.length) {
+            await this.saveRulings(repo, f.path, f.keys);
+            report.not_relevant++;
+            continue;
+          }
+          report.narrowed++;
+        }
+        this.log(`Checking ${repo}:${f.path} against ${rulings.length}${f.onlyNew ? " new" : ""} ruling(s)`);
+        const { findings, model } = await this.finder.find({ repo, path: f.path, text, rulings });
+        const reported = await this.record(repo, f.path, text, rulings, findings, report);
         await this.db.query(
-          `INSERT INTO drift_scans (repo, path, fingerprint, findings, model) VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (repo, path) DO UPDATE SET fingerprint = $3, findings = $4, model = $5, scanned_at = now()`,
-          [repo, f.path, f.fingerprint, reported, model],
+          `INSERT INTO drift_scans (repo, path, fingerprint, findings, model, rulings) VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (repo, path) DO UPDATE SET fingerprint = $3, findings = $4, model = $5, rulings = $6, scanned_at = now()`,
+          [repo, f.path, f.fingerprint, reported, model, f.keys],
         );
         report.checked.push(f.path);
         failuresInARow = 0;
@@ -194,6 +236,28 @@ export class DriftCheck {
       }
     }
     return report;
+  }
+
+  private async saveRulings(repo: string, path: string, keys: string[]): Promise<void> {
+    await this.db.query(`UPDATE drift_scans SET rulings = $3 WHERE repo = $1 AND path = $2`, [repo, path, keys]);
+  }
+
+  /**
+   * New rulings worth checking an unchanged file against: those whose question
+   * is close to some paragraph of the file. Embeddings run locally, so this
+   * costs no model call. Without an embedder, every new ruling counts.
+   */
+  private async relevant(text: string, rulings: DriftRuling[]): Promise<DriftRuling[]> {
+    if (!this.embedder) return rulings;
+    const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.length >= 20);
+    if (!paragraphs.length) return [];
+    const vecs = await Promise.all(paragraphs.map((p) => this.embedder!.embed(p)));
+    const out: DriftRuling[] = [];
+    for (const r of rulings) {
+      const q = await this.embedder.embed(`${r.question} ${r.answer}`);
+      if (vecs.some((v) => cosine(v, q) >= this.config.drift.relevance)) out.push(r);
+    }
+    return out;
   }
 
   /** The rulings a file is checked against: all active ones, or past the cap, those in its area and with no area first. */
@@ -277,6 +341,9 @@ export function driftFinderFromConfig(config: Config): ClaudeDriftFinder {
 
 export function renderDriftReport(r: DriftReport): string {
   const lines = [`${r.repo}: checked ${r.checked.length} file(s), ${r.unchanged} unchanged since the last run.`];
+  if (r.narrowed || r.not_relevant) {
+    lines.push(`${r.narrowed} unchanged file(s) checked against new rulings only; ${r.not_relevant} skipped because no new ruling is about them.`);
+  }
   if (r.conflicts.length) {
     lines.push(`${r.conflicts.length} new contradiction(s), now in the inbox. Settle them with \`arbiter review\`:`);
     for (const c of r.conflicts) lines.push(`  ${c.id}: ${c.path} vs ${c.ruling_id}`);

@@ -560,7 +560,7 @@ program
       if (!existsSync(private_key_file)) throw new Error(`The GitHub App's private key isn't at ${private_key_file}. See docs/pr-review.md.`);
       const finder = driftFinderFromConfig(config);
       const reader = GitHubForge.fromFile(app_id, private_key_file, check_name);
-      const check = new DriftCheck(db, service, config, reader, finder, config.review.model.model, (l) => console.log(l));
+      const check = new DriftCheck(db, service, config, reader, finder, config.review.model.model, (l) => console.log(l), makeEmbedder(config.embedder));
       const reports = await check.run({ repo: o.repo, limit: o.limit, only: o.path, all: o.all });
       return reports.map(renderDriftReport).join("\n\n");
     })(),
