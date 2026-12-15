@@ -23,6 +23,7 @@ import { Gate, approvePr, listAlerts, listPrReviews, resolveAlert } from "./gate
 import { reviewerFromConfig } from "./reviewer.js";
 import { GitHubForge } from "./github.js";
 import { metrics, renderMetrics } from "./metrics.js";
+import { Promotion, drafterFromConfig, renderPromotion } from "./promotion.js";
 import { spotCheck } from "./spotcheck.js";
 import { DriftCheck, driftFinderFromConfig, renderDriftReport } from "./drift.js";
 
@@ -219,6 +220,13 @@ rulings
   .option("--by <human>")
   .action((id: string, o: { answer: string; why: string; title?: string; by?: string }) =>
     withService((s, c) => s.overrule(id, o.answer, o.why, me(c, o.by), { title: o.title }))());
+rulings
+  .command("promote")
+  .description("Find groups of similar rulings and propose a general rule for each. Proposals wait for you in `arbiter review`")
+  .option("--limit <n>", "draft at most n rules this run", (v: string) => Number.parseInt(v, 10))
+  .action((o: { limit?: number }) =>
+    withGate(async ({ db, service, config }) => renderPromotion(await new Promotion(db, service, config, drafterFromConfig(config)).run({ limit: o.limit })))(),
+  );
 rulings
   .command("retract <id>")
   .description("Withdraw an active ruling without replacing it, such as a test ruling. Kept as expired; model answers built on it are withdrawn too.")
