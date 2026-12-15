@@ -12,7 +12,7 @@ Every changed file is placed in an area. Renames count on both sides. **Paths th
 
 - An Enforce area needs a receipt for an ask in that area, in an `Arbiter-Receipt:` (or `Arbiter-Ask:`) line in one of the PR's commit messages. The ask must have been answered by Arbiter, or by a person (an answer an agent passed on counts only once the person confirms it). A receipt counts for one PR only: the first PR that cites it claims it, and another PR can use it only once that PR is closed without merging. To reuse a decision in a new PR, the agent asks again; a settled question is answered at once from its ruling, with a fresh receipt.
 - If an ask is still waiting for a person, the check shows **in progress** until they answer.
-- Otherwise the check **fails**, listing the areas and files. The owner can approve the PR in Arbiter instead.
+- Otherwise the check **fails**, listing the areas and files. The owner can approve the PR in Arbiter instead. With the review agent on, the check also lists the decisions the change makes, so approving can record each one as a ruling (`-d`, or the ticks in the console) rather than letting it through unrecorded.
 - Advise areas are listed but never block.
 - When the receipts cover every area and the review agent is on, it then checks the diff itself (see below).
 

@@ -153,10 +153,11 @@ describe("the review agent on an agent's PR", () => {
     expect(reviewer.calls).toHaveLength(1);
   });
 
-  it("isn't called when the rules already fail the PR", async () => {
-    const j = await gate.judge(pr("bot", [menu], ["No receipt"]));
-    expect(j.state).toBe("fail");
-    expect(reviewer.calls).toHaveLength(0);
+  it("still lists decisions when the rules already fail the PR, once per commit", async () => {
+    const p = pr("bot", [menu], ["No receipt"]);
+    expect((await gate.judge(p)).state).toBe("fail");
+    await gate.judge(p);
+    expect(reviewer.calls).toHaveLength(1);
   });
 });
 
@@ -183,6 +184,18 @@ describe("the review request", () => {
 });
 
 describe("learning from PRs", () => {
+  it("lists the decisions of a PR that asked nothing, so approving it records them", async () => {
+    reviewer.next = [decision({ summary: "There are three difficulty levels", question: "How many difficulty levels are there?" })];
+    const p = pr("bot", [menu], ["Menu, no ask"]);
+    const j = await gate.judge(p);
+    expect(j.state).toBe("fail");
+    expect(j.summary).toMatch(/Decisions the review agent found/);
+    expect(j.summary).toMatch(/-d "There are three difficulty levels"/);
+    await gate.poll();
+    const r = await approvePr(db, service, `${REPO}#${p.number}`, "human:S", "Three is enough", { decisions: ["There are three difficulty levels"] });
+    expect(await service.getRuling(r.rulings[0]!)).toMatchObject({ question: "How many difficulty levels are there?", area: "ui" });
+  });
+
   it("records each -d with the question and area of the decision it matches", async () => {
     const a = await fontAsk();
     reviewer.next = [decision({ summary: "Menu shows prices in red", question: "What colour are prices in the menu?" })];
