@@ -205,6 +205,17 @@ describe("learning from PRs", () => {
     expect(await service.getRuling(r.rulings[0]!)).toMatchObject({ question: "What colour are prices in the menu?", area: "ui", decided_by: "human:S" });
   });
 
+  it("overrules the ruling a ticked decision goes against, instead of adding a second one", async () => {
+    const a = await fontAsk();
+    const rule = await service.addRuling({ question: "What colour are prices in the menu?", answer: "gold", why: "Gold reads as money.", area: "ui" }, "human:S");
+    reviewer.next = [decision({ summary: "Menu shows prices in red", question: "What colour are prices?", conflicts_with: rule.id })];
+    const p = pr("bot", [menu], [`Menu\n\nArbiter-Receipt: ${a.receipt}`]);
+    await gate.poll();
+    const r = await approvePr(db, service, `${REPO}#${p.number}`, "human:S", "Red stands out more", { decisions: ["Menu shows prices in red"] });
+    expect(await service.getRuling(rule.id)).toMatchObject({ status: "superseded" });
+    expect(await service.getRuling(r.rulings[0]!)).toMatchObject({ answer: "Menu shows prices in red", question: "What colour are prices in the menu?", status: "active" });
+  });
+
   it("proposes rulings for unsettled decisions in a merged PR, once, skipping covered and approved ones", async () => {
     const a = await fontAsk();
     reviewer.next = [

@@ -40,6 +40,9 @@
   .empty { color: var(--muted); padding: 24px; text-align: center; }
   .err { color: var(--bad); margin-top: 8px; }
   .note { color: var(--muted); font-size: 13px; }
+  .check { background: #f8f9fb; border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; margin: 10px 0 0; font-size: 13.5px; }
+  .check p { margin: 8px 0; } .check ul { margin: 8px 0; padding-left: 20px; } .check li { margin: 4px 0; }
+  .check code { font: 12px ui-monospace, Menlo, monospace; background: #eef0f4; border-radius: 4px; padding: 1px 4px; overflow-wrap: anywhere; }
   pre { white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, Menlo, monospace; background: #f8f9fb; border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 10px 0 0; }
   table { width: 100%; border-collapse: collapse; }
   td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -91,6 +94,25 @@ function el(tag, props, ...children) {
     e.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
   return e;
+}
+/** The check's text, as the little markdown it uses (paragraphs, "- " lists, **bold**, `code`), built as elements, never as HTML. */
+function md(text) {
+  const inline = (line) => line.split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map((part) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? el("b", {}, part.slice(2, -2))
+      : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? el("code", {}, part.slice(1, -1))
+      : part);
+  const out = [];
+  let list = null;
+  for (const line of String(text || "").split("\n")) {
+    if (line.startsWith("- ")) {
+      if (!list) out.push(list = el("ul", {}));
+      list.append(el("li", {}, inline(line.slice(2))));
+    } else {
+      list = null;
+      if (line.trim()) out.push(el("p", {}, inline(line)));
+    }
+  }
+  return out;
 }
 const main = document.getElementById("main");
 const token = () => localStorage.getItem(TOKEN_KEY);
@@ -238,7 +260,7 @@ async function prs() {
     const decisions = (p.decisions || []).filter((d) => !d.covered_by || d.conflicts_with);
     const checks = decisions.map((d) => el("input", { type: "checkbox", checked: true, "data-d": d.summary }));
     const why = el("input", { type: "text", placeholder: "Why you approve" });
-    const details = el("pre", { hidden: true }, p.summary);
+    const details = el("div", { class: "check", hidden: true }, md(p.summary));
     return el("div", { class: "card" },
       el("div", { class: "meta" }, el("span", { class: "pill " + (stateClass[p.state] || "") }, p.state), p.outcome ? el("span", { class: "pill" }, p.outcome) : null, p.repo + "#" + p.number + " · by " + p.author + " · " + ago(p.posted_at)),
       el("div", { class: "q" }, /^https:\/\//.test(p.url || "") ? el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, p.title || "(untitled)") : p.title),
@@ -247,7 +269,7 @@ async function prs() {
       el("button", { class: "act", onclick: () => { details.hidden = !details.hidden; } }, "Show the check"),
       details,
       open && decisions.length ? el("div", {}, el("h2", {}, "Decisions to record as rulings"),
-        ...decisions.map((d, i) => el("label", { class: "dec" }, checks[i], el("span", {}, d.summary, d.conflicts_with ? el("span", { class: "pill bad" }, "goes against " + d.conflicts_with) : null, el("div", { class: "note" }, d.note))))) : null,
+        ...decisions.map((d, i) => el("label", { class: "dec" }, checks[i], el("span", {}, d.summary, d.conflicts_with ? el("span", { class: "pill bad" }, "goes against " + d.conflicts_with + "; ticking replaces it") : null, el("div", { class: "note" }, d.note))))) : null,
       open ? el("div", { class: "row" }, why,
         el("button", { class: "act primary", onclick: action(() => api("POST", "/v1/prs/approve", {
           pr: p.repo + "#" + p.number, why: why.value,
