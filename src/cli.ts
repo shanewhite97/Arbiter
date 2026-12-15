@@ -21,6 +21,7 @@ import {
 import { installHooks } from "./install.js";
 import { Gate, approvePr, listAlerts, listPrReviews, resolveAlert } from "./gate.js";
 import { reviewerFromConfig } from "./reviewer.js";
+import { matcherFromConfig } from "./matching.js";
 import { GitHubForge } from "./github.js";
 import { metrics, renderMetrics } from "./metrics.js";
 import { Promotion, drafterFromConfig, renderPromotion } from "./promotion.js";
@@ -43,7 +44,9 @@ program.name("arbiter").description("Learns a team's decisions and answers agent
 async function open(): Promise<{ config: Config; db: Db; service: DecisionService }> {
   const config = loadConfig();
   const db = connect(config.service.database_url);
-  const service = new DecisionService(db, config, makeEmbedder(config.embedder), Ed25519Signer.fromFile(config.service.key_file));
+  const service = new DecisionService(
+    db, config, makeEmbedder(config.embedder), Ed25519Signer.fromFile(config.service.key_file), matcherFromConfig(config), (l) => console.log(l),
+  );
   return { config, db, service };
 }
 
@@ -107,25 +110,30 @@ program
       const path = configPath();
       console.log(path ? `Settings from ${path}` : `No settings file found (looked in ${configPaths().join(", ")}); using defaults.`);
     });
+    // One run at a time, so a slow job never overlaps the next.
+    const every = (ms: number, job: () => Promise<unknown>) => {
+      let busy = false;
+      const run = async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          await job();
+        } catch (e) {
+          console.error(`Arbiter: ${(e as Error).message}`);
+        } finally {
+          busy = false;
+        }
+      };
+      void run();
+      setInterval(run, ms);
+    };
+    // New rulings get other wordings of their question, so agents asking in other words find them.
+    every(60_000, async () => {
+      const r = await service.paraphrasePending(20);
+      if (r.phrasings) console.log(`Arbiter: wrote ${r.phrasings} wording(s) for ${r.rulings} ruling(s)`);
+    });
     if (config.review.app_id && config.review.repos.length) {
       const gate = makeGate(db, service, config);
-      // One run at a time, so a slow poll never overlaps the next.
-      const every = (ms: number, job: () => Promise<unknown>) => {
-        let busy = false;
-        const run = async () => {
-          if (busy) return;
-          busy = true;
-          try {
-            await job();
-          } catch (e) {
-            console.error(`Arbiter: ${(e as Error).message}`);
-          } finally {
-            busy = false;
-          }
-        };
-        void run();
-        setInterval(run, ms);
-      };
       every(config.review.poll_seconds * 1000, () => gate.poll());
       every(config.review.posture_minutes * 60_000, () => gate.posture());
       console.log(`Reviewing PRs in ${config.review.repos.map((r) => r.name).join(", ")} every ${config.review.poll_seconds}s`);
@@ -226,6 +234,16 @@ rulings
   .option("--limit <n>", "draft at most n rules this run", (v: string) => Number.parseInt(v, 10))
   .action((o: { limit?: number }) =>
     withGate(async ({ db, service, config }) => renderPromotion(await new Promotion(db, service, config, drafterFromConfig(config)).run({ limit: o.limit })))(),
+  );
+rulings
+  .command("paraphrase")
+  .description("Write other wordings of rulings' questions, so agents asking in other words are matched (the server does this in the background)")
+  .option("--limit <n>", "at most n rulings this run", (v: string) => Number.parseInt(v, 10), 500)
+  .action((o: { limit: number }) =>
+    withService(async (s) => {
+      const r = await s.paraphrasePending(o.limit);
+      return r.rulings ? `Wrote ${r.phrasings} wording(s) for ${r.rulings} ruling(s).` : "Every ruling already has its wordings (or review.model is off).";
+    })(),
   );
 rulings
   .command("retract <id>")

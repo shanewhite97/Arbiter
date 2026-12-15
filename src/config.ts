@@ -47,6 +47,13 @@ const configSchema = z.object({
       // Similarity at which an approved rule counts as covering the question.
       rule_match: z.number().min(0).max(1).default(0.85),
       limit: z.number().int().positive().default(8),
+      // A person's ruling (or a kept answer) this close answers on its own,
+      // like an approved rule, when no close ruling disagrees.
+      ruling_match: z.number().min(0).max(1).default(0.85),
+      // Below the bar, the closest rulings down to this similarity go to the
+      // review model, which says whether one settles the question (needs review.model).
+      shortlist: z.number().min(0).max(1).default(0.4),
+      model_match: z.boolean().default(true),
     })
     .prefault({}),
   enforcement: z

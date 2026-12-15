@@ -4,7 +4,9 @@ import type { Db } from "./db.js";
 import { type Config, type Mode, type Stakes, STAKES, areaForPath, resolveArea, thresholdFor } from "./config.js";
 import { type Embedder, toPgVector } from "./embed.js";
 import { type Signer, type ReceiptPayload, questionHash } from "./receipts.js";
-import { type Candidate, type Score, score, normalise } from "./confidence.js";
+import { type Candidate, type Score, RULING_CONFIDENCE, score, normalise, matchOption } from "./confidence.js";
+import type { Matcher } from "./matching.js";
+import { ReviewError } from "./reviewer.js";
 import { parseGlossary, renderAdr, titleFor } from "./docs.js";
 
 export const DECIDER = "model:precedent-vote";
@@ -309,6 +311,8 @@ export class DecisionService {
     private readonly config: Config,
     private readonly embedder: Embedder,
     private readonly signer: Signer,
+    private readonly matcher: Matcher | null = null,
+    private readonly log: (line: string) => void = () => {},
   ) {}
 
   // --- principals ----------------------------------------------------------
@@ -343,14 +347,33 @@ export class DecisionService {
     const threshold = thresholdFor(this.config, stakes);
     const embedding = await this.embedder.embed(input.question);
     const candidates = await this.evidence(embedding, area.name);
-    const s = score(candidates, input.options, {
+    let s = score(candidates, input.options, {
       near: this.config.retrieval.near,
       ruleMatch: this.config.retrieval.rule_match,
+      rulingMatch: this.config.retrieval.ruling_match,
     });
+    const shortlist = candidates.filter((c) => c.similarity >= this.config.retrieval.shortlist);
+
+    let open: Awaited<ReturnType<DecisionService["nearestOpenQuestion"]>> = null;
+    let match: { ruling: string; reason: string; model: string } | null = null;
+    if (threshold !== null && !(s.answer !== null && s.confidence > threshold) && s.basis !== "rule") {
+      open = await this.nearestOpenQuestion(embedding);
+      // A deliberately undecided question is never matched to a ruling.
+      if (!open && this.matcher && shortlist.length && RULING_CONFIDENCE > threshold) {
+        const m = await this.modelMatch(input.question, input.options, input.context ?? null, shortlist, s);
+        if (m) {
+          s = m.score;
+          match = m.match;
+        }
+      }
+    }
 
     const askId = newId("ask");
     const confident = threshold !== null && s.answer !== null && s.confidence > threshold;
-    const evidence = { basis: s.basis, agreement: s.agreement, support: s.support, novel: s.novel, split: s.split, unmatched: s.unmatched };
+    const evidence = {
+      basis: s.basis, agreement: s.agreement, support: s.support, novel: s.novel, split: s.split, unmatched: s.unmatched,
+      ...(match ? { match } : {}),
+    };
 
     const client = await this.db.connect();
     try {
@@ -383,7 +406,7 @@ export class DecisionService {
         };
       }
 
-      const open = s.basis === "rule" ? null : await this.nearestOpenQuestion(embedding);
+      if (!open && s.basis !== "rule" && threshold === null) open = await this.nearestOpenQuestion(embedding);
       const reason: NeedsPerson["reason"] =
         threshold === null ? "always_ask" : open ? "open_question" : s.novel ? "novel" : s.answer === null ? "no_matching_option" : "low_confidence";
       const openInfo = open ? { id: open.id, question: open.question, notes: open.notes } : undefined;
@@ -397,7 +420,7 @@ export class DecisionService {
       );
       await client.query(
         `INSERT INTO escalations (id, ask_id, owner, question, options, area, split) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [escalationId, askId, area.owner, input.question, JSON.stringify(input.options), area.name, JSON.stringify({ split: s.split, unmatched: s.unmatched, reason, context: input.context ?? null, open_question: openInfo?.id ?? null })],
+        [escalationId, askId, area.owner, input.question, JSON.stringify(input.options), area.name, JSON.stringify({ split: s.split, unmatched: s.unmatched, reason, context: input.context ?? null, open_question: openInfo?.id ?? null, shortlist: shortlist.map((c) => c.id) })],
       );
       await client.query("COMMIT");
       const who = area.owner.replace(/^human:/, "");
@@ -538,6 +561,7 @@ export class DecisionService {
       [ruling.id, e.id],
     );
     await this.db.query(`UPDATE asks SET ruling_id = $1, answer = $2 WHERE id = $3`, [ruling.id, input.answer, e.ask_id]);
+    await this.learnWording(e.id, e.question, input.answer, ruling.id);
     const receipt = this.receipt(e.ask_id, e.asked_by, e.question, e.options, "ruled", input.answer, ruling.id, null);
     return { status: "answered", ruling_id: ruling.id, receipt, escalation_id: e.id };
   }
@@ -729,6 +753,10 @@ export class DecisionService {
     const rows = (await this.db.query<{ id: string; question: string }>(`SELECT id, question FROM rulings`)).rows;
     for (const r of rows) {
       await this.db.query(`UPDATE rulings SET embedding = $1 WHERE id = $2`, [toPgVector(await this.embedder.embed(r.question)), r.id]);
+    }
+    const phrasings = (await this.db.query<{ id: number; question: string }>(`SELECT id, question FROM ruling_phrasings`)).rows;
+    for (const p of phrasings) {
+      await this.db.query(`UPDATE ruling_phrasings SET embedding = $1 WHERE id = $2`, [toPgVector(await this.embedder.embed(p.question)), p.id]);
     }
     const terms = (await this.db.query<{ term: string; definition: string }>(`SELECT term, definition FROM terms`)).rows;
     for (const t of terms) {
@@ -1263,19 +1291,125 @@ export class DecisionService {
    */
   private async evidence(embedding: number[], area: string): Promise<Candidate[]> {
     const general = this.config.default_area.name;
+    // A ruling is as close as its question or any other wording of it.
     const r = await this.db.query<Candidate>(
-      `SELECT id, kind, question, answer, why, (1 - (embedding <=> $1))::float AS similarity
-       FROM rulings
-       WHERE status = 'active' AND mode IN ('enforce', 'advise')
-         AND (decided_by LIKE 'human:%' OR kind = 'rule' OR outcome->>'result' = 'kept')
-         AND ($2::text = $3::text OR area = $2 OR area = $3 OR area IS NULL)
-       ORDER BY embedding <=> $1 LIMIT $4`,
+      `WITH eligible AS (
+         SELECT id FROM rulings
+         WHERE status = 'active' AND mode IN ('enforce', 'advise')
+           AND (decided_by LIKE 'human:%' OR kind = 'rule' OR outcome->>'result' = 'kept')
+           AND ($2::text = $3::text OR area = $2 OR area = $3 OR area IS NULL)
+       ), sims AS (
+         SELECT r.id, 1 - (r.embedding <=> $1) AS similarity FROM rulings r JOIN eligible USING (id)
+         UNION ALL
+         SELECT p.ruling_id, 1 - (p.embedding <=> $1) FROM ruling_phrasings p JOIN eligible e ON e.id = p.ruling_id
+       ), best AS (SELECT id, max(similarity) AS similarity FROM sims GROUP BY id)
+       SELECT r.id, r.kind, r.question, r.answer, r.why, b.similarity::float AS similarity
+       FROM best b JOIN rulings r USING (id)
+       ORDER BY b.similarity DESC LIMIT $4`,
       [toPgVector(embedding), area, general, this.config.retrieval.limit],
     );
     return r.rows;
   }
 
+  /**
+   * Below the bar, the review model reads the shortlist and says which ruling,
+   * if any, settles the question. Arbiter checks the claim: the ruling must be
+   * one it was shown, its answer one of the options, and no close ruling may
+   * have answered differently. Then the answer is that ruling's own.
+   */
+  private async modelMatch(
+    question: string, options: string[], context: string | null, shortlist: Candidate[], s: Score,
+  ): Promise<{ score: Score; match: { ruling: string; reason: string; model: string } } | null> {
+    let res;
+    try {
+      res = await this.matcher!.match({
+        question, options, context,
+        candidates: shortlist.map((c) => ({ id: c.id, question: c.question, answer: c.answer, why: c.why })),
+      });
+    } catch (e) {
+      if (!(e instanceof ReviewError)) throw e;
+      this.log(`Arbiter: couldn't match "${question}" to a ruling: ${e.message}`);
+      return null;
+    }
+    const hit = res.ruling_id ? shortlist.find((c) => c.id === res.ruling_id) : undefined;
+    if (!hit) return null;
+    const answer = matchOption(hit.answer, options);
+    if (answer === null) return null;
+    if (s.split.some((g) => normalise(g.answer) !== normalise(answer))) return null;
+    return {
+      score: {
+        ...s, answer, confidence: RULING_CONFIDENCE, basis: "matched", novel: false, agreement: 1, support: 1,
+        split: [{ answer, weight: 1, rulings: [{ id: hit.id, why: hit.why, similarity: Math.round(hit.similarity * 1000) / 1000 }] }],
+      },
+      match: { ruling: hit.id, reason: res.reason, model: res.model },
+    };
+  }
+
+  /**
+   * When a person answers a question the same way as a ruling Arbiter had
+   * shortlisted, the question is another wording of that ruling. Storing it
+   * means the next agent asking it this way is answered without asking.
+   */
+  private async learnWording(escalationId: string, question: string, answer: string, newRuling: string): Promise<void> {
+    const r = await this.db.query<{ id: string; answer: string }>(
+      `SELECT r.id, r.answer FROM escalations e, jsonb_array_elements_text(coalesce(e.split->'shortlist', '[]'::jsonb)) AS s(id)
+       JOIN rulings r ON r.id = s.id
+       WHERE e.id = $1 AND r.status = 'active'`,
+      [escalationId],
+    );
+    const same = r.rows.filter((x) => normalise(x.answer) === normalise(answer) && x.id !== newRuling);
+    if (!same.length) return;
+    const v = toPgVector(await this.embedder.embed(question));
+    for (const x of same) {
+      await this.db.query(
+        `INSERT INTO ruling_phrasings (ruling_id, question, source, embedding) VALUES ($1, $2, 'answered', $3) ON CONFLICT DO NOTHING`,
+        [x.id, question, v],
+      );
+      await this.db.query(`INSERT INTO links (from_id, rel, to_id) VALUES ($1, 'restates', $2) ON CONFLICT DO NOTHING`, [newRuling, x.id]);
+    }
+  }
+
+  /**
+   * The background job: has the model write other wordings for rulings that
+   * can answer agents (people's, rules, kept answers) and don't have them yet.
+   */
+  async paraphrasePending(limit: number): Promise<{ rulings: number; phrasings: number }> {
+    if (!this.matcher) return { rulings: 0, phrasings: 0 };
+    const rows = (await this.db.query<{ id: string; question: string; answer: string }>(
+      `SELECT id, question, answer FROM rulings
+       WHERE status = 'active' AND paraphrased_at IS NULL
+         AND (decided_by LIKE 'human:%' OR kind = 'rule' OR outcome->>'result' = 'kept')
+       ORDER BY created_at LIMIT $1`,
+      [limit],
+    )).rows;
+    let phrasings = 0;
+    for (const r of rows) {
+      let qs: string[];
+      try {
+        qs = await this.matcher.paraphrase({ question: r.question, answer: r.answer });
+      } catch (e) {
+        if (!(e instanceof ReviewError)) throw e;
+        this.log(`Arbiter: couldn't paraphrase ${r.id}: ${e.message}`);
+        break;
+      }
+      const clean = [...new Set(qs.map((q) => q.trim()).filter((q) => /[a-z0-9]/i.test(q) && q.length <= 500 && normalise(q) !== normalise(r.question)))].slice(0, 8);
+      for (const q of clean) {
+        const res = await this.db.query(
+          `INSERT INTO ruling_phrasings (ruling_id, question, source, embedding) VALUES ($1, $2, 'paraphrase', $3) ON CONFLICT DO NOTHING`,
+          [r.id, q, toPgVector(await this.embedder.embed(q))],
+        );
+        phrasings += res.rowCount ?? 0;
+      }
+      await this.db.query(`UPDATE rulings SET paraphrased_at = now() WHERE id = $1`, [r.id]);
+    }
+    return { rulings: rows.length, phrasings };
+  }
+
   private explain(s: Score): string {
+    if (s.basis === "ruling" || s.basis === "matched") {
+      const r = s.split[0]?.rulings[0];
+      return `Settled by ${r?.id ?? "a past ruling"}${r?.why ? `: ${r.why}` : "."}`;
+    }
     if (s.basis === "rule") {
       const r = s.split.find((g) => g.answer === s.answer)?.rulings[0];
       return `Covered by an approved rule${r?.why ? `: ${r.why}` : "."}`;

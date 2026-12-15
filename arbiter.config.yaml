@@ -20,6 +20,9 @@ stakes:
 retrieval:
   near: 0.7        # similarity below which a past ruling is not evidence
   rule_match: 0.85 # similarity at which an approved rule covers a question
+  ruling_match: 0.85 # similarity at which one person's ruling settles a question on its own
+  shortlist: 0.4   # below the bar, rulings this close go to the review model to check for a match
+  model_match: true # use the review model (review.model) to match reworded questions to rulings
 
 # Questions that match no area land here.
 default_area:

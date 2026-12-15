@@ -48,7 +48,7 @@ describe("ask", () => {
     expect(await service.inbox()).toHaveLength(0);
 
     const again = (await service.ask({ question: FONT_Q, options: FONTS, area: "ui" }, AGENT)) as Answered;
-    expect(again).toMatchObject({ status: "answered", answer: "pixel-8", basis: "precedents", precedents: ["D-0001"] });
+    expect(again).toMatchObject({ status: "answered", answer: "pixel-8", basis: "ruling", precedents: ["D-0001"] });
     expect(again.why).toContain("retro look");
     expect((await service.verifyReceipt(again.receipt)).valid).toBe(true);
   });
