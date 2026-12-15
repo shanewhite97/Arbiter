@@ -366,6 +366,11 @@ export class Gate {
         this.log(`Arbiter: can't list PRs in ${name}: ${(e as Error).message}`);
         continue;
       }
+      try {
+        await this.learnFromClosed(name, pulls);
+      } catch (e) {
+        this.log(`Arbiter: can't learn from closed PRs in ${name}: ${(e as Error).message}`);
+      }
       for (const pr of pulls) {
         try {
           const j = await this.judge(pr);
@@ -391,6 +396,77 @@ export class Gate {
       }
     }
     return out;
+  }
+
+  /**
+   * Learns from PRs Arbiter reviewed that are no longer open. For a merged PR,
+   * each decision the review agent found that nothing settled, and that the
+   * owner didn't record with -d, becomes a proposed ruling for the owner to
+   * confirm. A decision that went against a ruling and merged anyway (a person
+   * approved it, or it was in an Advise area) becomes a conflict: either the
+   * ruling changes or the code does.
+   */
+  async learnFromClosed(repo: string, open: PullRequest[]): Promise<{ number: number; state: string; proposals: string[]; conflicts: string[] }[]> {
+    const openNow = new Set(open.map((p) => p.number));
+    const rows = (await this.db.query<{ number: number; head_sha: string; url: string | null; author: string }>(
+      `SELECT DISTINCT ON (number) number, head_sha, url, author FROM pr_reviews r
+       WHERE repo = $1 AND NOT EXISTS (SELECT 1 FROM pr_outcomes o WHERE o.repo = r.repo AND o.number = r.number)
+       ORDER BY number, posted_at DESC`,
+      [repo],
+    )).rows.filter((r) => !openNow.has(r.number));
+    const out = [];
+    for (const row of rows) {
+      const state = await this.forge.pullState(repo, row.number);
+      if (state === "open") continue;
+      const learned = state === "merged" ? await this.learnFromMerged(repo, row) : { proposals: [], conflicts: [] };
+      await this.db.query(
+        `INSERT INTO pr_outcomes (repo, number, head_sha, state, proposals, conflicts) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+        [repo, row.number, row.head_sha, state, learned.proposals, learned.conflicts],
+      );
+      if (learned.proposals.length || learned.conflicts.length) {
+        this.log(`Arbiter: learned from ${repo}#${row.number}: ${learned.proposals.length} proposal(s), ${learned.conflicts.length} conflict(s)`);
+      }
+      out.push({ number: row.number, state, ...learned });
+    }
+    return out;
+  }
+
+  private async learnFromMerged(repo: string, row: { number: number; head_sha: string; url: string | null; author: string }) {
+    const proposals: string[] = [];
+    const conflicts: string[] = [];
+    const decisions = (await this.db.query<{ decisions: Decision[] }>(
+      `SELECT decisions FROM pr_decisions WHERE repo = $1 AND number = $2 AND head_sha = $3`, [repo, row.number, row.head_sha],
+    )).rows[0]?.decisions ?? [];
+    if (!decisions.length) return { proposals, conflicts };
+    const recorded = (await this.db.query<{ answer: string }>(
+      `SELECT r.answer FROM pr_approvals a JOIN rulings r ON r.id = ANY(a.rulings) WHERE a.repo = $1 AND a.number = $2`, [repo, row.number],
+    )).rows.map((r) => r.answer.replace(/["']/g, "").trim().toLowerCase());
+    const where = row.url ?? `${repo}#${row.number}`;
+    const person = this.personFor(row.author);
+    for (const d of decisions) {
+      if (recorded.includes(d.summary.replace(/["']/g, "").trim().toLowerCase())) continue;
+      const area = d.paths.length ? this.service.areaForPaths(d.paths) : undefined;
+      if (d.conflicts_with) {
+        const ruling = await this.service.getRuling(d.conflicts_with);
+        if (!ruling || ruling.status !== "active") continue;
+        const c = await this.service.reportConflict(
+          { ruling_id: ruling.id, artifact: where, description: `${repo}#${row.number} merged "${d.summary}", which goes against ${ruling.id} (${ruling.answer}). ${d.note}`.trim() },
+          "arbiter:learning",
+        );
+        conflicts.push(c.id);
+      } else if (!d.covered_by) {
+        const r = await this.service.addRuling(
+          {
+            question: d.question || `What did ${repo}#${row.number} decide?`, answer: d.summary, title: d.summary.slice(0, 80),
+            why: `Merged in ${where} without an ask or ruling. ${d.note}`.trim(), area, status: "proposed", source: where,
+            ...(person ? { decided_by: person } : {}),
+          },
+          "arbiter:learning",
+        );
+        proposals.push(r.id);
+      }
+    }
+    return { proposals, conflicts };
   }
 
   /**
@@ -500,10 +576,21 @@ export async function approvePr(
   );
   const row = last.rows[0];
   if (!row) throw new HttpError(404, `Arbiter hasn't judged ${repo}#${number} yet. Wait for the next poll or run \`arbiter prs check\`.`);
+  // Each -d becomes a ruling. When it is one of the decisions the review agent
+  // found, it takes that decision's question and area, so it answers the same
+  // question next time instead of sitting in the default area.
+  const found = (await db.query<{ decisions: Decision[] }>(
+    `SELECT decisions FROM pr_decisions WHERE repo = $1 AND number = $2 AND head_sha = $3`, [repo, number, row.head_sha],
+  )).rows[0]?.decisions ?? [];
+  const same = (a: string, b: string) => a.replace(/["']/g, "").trim().toLowerCase() === b.replace(/["']/g, "").trim().toLowerCase();
   const rulings: string[] = [];
   for (const d of opts.decisions ?? []) {
+    const match = found.find((f) => same(f.summary, d));
     const r = await service.addRuling(
-      { question: `What did ${repo}#${number} decide?`, answer: d, why, title: d.slice(0, 80), source: row.url ?? `${repo}#${number}`, area: undefined },
+      {
+        question: match?.question || `What did ${repo}#${number} decide?`, answer: d, why, title: d.slice(0, 80),
+        source: row.url ?? `${repo}#${number}`, area: match?.paths.length ? service.areaForPaths(match.paths) : undefined,
+      },
       by,
     );
     rulings.push(r.id);

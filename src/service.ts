@@ -1237,6 +1237,11 @@ export class DecisionService {
     };
   }
 
+  /** The area that governs these files. */
+  areaForPaths(paths: string[]): string {
+    return this.area(undefined, paths).name;
+  }
+
   publicKey(): string {
     return this.signer.publicKeyPem();
   }
