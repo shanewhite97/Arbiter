@@ -19,6 +19,7 @@ drift:
   exclude: ["docs/archive/**"]          # what to leave out
   max_file_chars: 150000                # larger files are listed, not read
   max_rulings: 400                      # rulings sent with each file
+  relevance: 0.4                        # how close a new ruling must be to re-check an unchanged file
 ```
 
 ## Run it
@@ -42,7 +43,7 @@ It prints what it checked and the new conflicts, such as `C-014: GAME_DESIGN.md 
 - **Files are data.** Each file is sent inside `<untrusted_file>` tags, after the rulings. The model is told to ignore any instructions in it.
 - **Fixes are checked.** An agent marks a doc update done when it commits the fix. If a later run still finds the same contradiction on the branch, because the PR never merged or the edit missed, the update goes back on the pending list with a fresh receipt. Arbiter doesn't take the agent's word for it.
 - **No repeats.** Each finding is remembered by its ruling, file and quote. Once you dismiss or settle it, the same finding isn't reported again.
-- **Resumable.** Arbiter records a fingerprint of each file it reads, made from the file's contents, the rulings it was checked against and the model. A re-run reads a file again only when one of those changes. With `--limit`, files that have never been read go first, so a large repo is covered across several runs. If three files in a row fail, such as when the key is refused, it stops and the next run picks up from there.
+- **Resumable.** Arbiter records a fingerprint of each file it reads (its contents and the model) and the rulings it was checked against. A changed file is read again in full. An unchanged file is checked only against rulings added since, and only if one of them is about something the file discusses: Arbiter compares each new ruling with the file's paragraphs using local embeddings (`drift.relevance`, default 0.4), which costs no model call. So adding a ruling no longer re-reads every file. With `--limit`, files that have never been read go first, so a large repo is covered across several runs. If three files in a row fail, such as when the key is refused, it stops and the next run picks up from there.
 
 ## In PRs
 

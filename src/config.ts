@@ -114,6 +114,9 @@ const configSchema = z.object({
       max_file_chars: z.number().int().min(1000).default(150_000),
       // Rulings sent with each file. Past this, the ones closest to the file's area are kept.
       max_rulings: z.number().int().min(10).default(400),
+      // When only the rulings changed, an unchanged file is re-read only for new
+      // rulings this close (cosine, local embeddings) to one of its paragraphs.
+      relevance: z.number().min(0).max(1).default(0.4),
     })
     .prefault({}),
   default_area: areaSchema.prefault({ name: "general", owner: "human:owner" }),
