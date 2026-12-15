@@ -1373,36 +1373,52 @@ export class DecisionService {
    * The background job: has the model write other wordings for rulings that
    * can answer agents (people's, rules, kept answers) and don't have them yet.
    */
-  async paraphrasePending(limit: number): Promise<{ rulings: number; phrasings: number }> {
+  async paraphrasePending(
+    limit: number, opts: { concurrency?: number; progress?: (done: number, total: number) => void } = {},
+  ): Promise<{ rulings: number; phrasings: number }> {
     if (!this.matcher) return { rulings: 0, phrasings: 0 };
+    // Claim the rulings first, so the server's background job and a manual run never do the same one.
     const rows = (await this.db.query<{ id: string; question: string; answer: string }>(
-      `SELECT id, question, answer FROM rulings
-       WHERE status = 'active' AND paraphrased_at IS NULL
-         AND (decided_by LIKE 'human:%' OR kind = 'rule' OR outcome->>'result' = 'kept')
-       ORDER BY created_at LIMIT $1`,
+      `UPDATE rulings SET paraphrased_at = now() WHERE id IN (
+         SELECT id FROM rulings
+         WHERE status = 'active' AND paraphrased_at IS NULL
+           AND (decided_by LIKE 'human:%' OR kind = 'rule' OR outcome->>'result' = 'kept')
+         ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+       RETURNING id, question, answer`,
       [limit],
     )).rows;
     let phrasings = 0;
-    for (const r of rows) {
-      let qs: string[];
-      try {
-        qs = await this.matcher.paraphrase({ question: r.question, answer: r.answer });
-      } catch (e) {
-        if (!(e instanceof ReviewError)) throw e;
-        this.log(`Arbiter: couldn't paraphrase ${r.id}: ${e.message}`);
-        break;
+    let done = 0;
+    let failed = false;
+    const queue = [...rows];
+    const worker = async () => {
+      for (let r = queue.shift(); r && !failed; r = queue.shift()) {
+        let qs: string[];
+        try {
+          qs = await this.matcher!.paraphrase({ question: r.question, answer: r.answer });
+        } catch (e) {
+          if (!(e instanceof ReviewError)) throw e;
+          this.log(`Arbiter: couldn't paraphrase ${r.id}: ${e.message}`);
+          failed = true;
+          queue.unshift(r);
+          break;
+        }
+        const clean = [...new Set(qs.map((q) => q.trim()).filter((q) => /[a-z0-9]/i.test(q) && q.length <= 500 && normalise(q) !== normalise(r!.question)))].slice(0, 8);
+        for (const q of clean) {
+          const res = await this.db.query(
+            `INSERT INTO ruling_phrasings (ruling_id, question, source, embedding) VALUES ($1, $2, 'paraphrase', $3) ON CONFLICT DO NOTHING`,
+            [r.id, q, toPgVector(await this.embedder.embed(q))],
+          );
+          phrasings += res.rowCount ?? 0;
+        }
+        done++;
+        opts.progress?.(done, rows.length);
       }
-      const clean = [...new Set(qs.map((q) => q.trim()).filter((q) => /[a-z0-9]/i.test(q) && q.length <= 500 && normalise(q) !== normalise(r.question)))].slice(0, 8);
-      for (const q of clean) {
-        const res = await this.db.query(
-          `INSERT INTO ruling_phrasings (ruling_id, question, source, embedding) VALUES ($1, $2, 'paraphrase', $3) ON CONFLICT DO NOTHING`,
-          [r.id, q, toPgVector(await this.embedder.embed(q))],
-        );
-        phrasings += res.rowCount ?? 0;
-      }
-      await this.db.query(`UPDATE rulings SET paraphrased_at = now() WHERE id = $1`, [r.id]);
-    }
-    return { rulings: rows.length, phrasings };
+    };
+    await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? 1) }, worker));
+    // Rulings not reached (after a model error) are released for the next run.
+    if (queue.length) await this.db.query(`UPDATE rulings SET paraphrased_at = NULL WHERE id = ANY($1)`, [queue.map((r) => r.id)]);
+    return { rulings: done, phrasings };
   }
 
   private explain(s: Score): string {
