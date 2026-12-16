@@ -4,7 +4,7 @@ import type { Db } from "./db.js";
 import { type Config, type Mode, type Stakes, STAKES, areaForPath, resolveArea, thresholdFor } from "./config.js";
 import { type Embedder, toPgVector } from "./embed.js";
 import { type Signer, type ReceiptPayload, questionHash } from "./receipts.js";
-import { type Candidate, type Score, RULING_CONFIDENCE, score, normalise, matchOption } from "./confidence.js";
+import { type Candidate, type Score, AGREED_CONFIDENCE, RULING_CONFIDENCE, score, normalise, matchOption } from "./confidence.js";
 import type { Matcher } from "./matching.js";
 import { ReviewError } from "./reviewer.js";
 import { parseGlossary, renderAdr, titleFor } from "./docs.js";
@@ -359,8 +359,12 @@ export class DecisionService {
     if (threshold !== null && !(s.answer !== null && s.confidence > threshold) && s.basis !== "rule") {
       open = await this.nearestOpenQuestion(embedding);
       // A deliberately undecided question is never matched to a ruling.
-      if (!open && this.matcher && shortlist.length && RULING_CONFIDENCE > threshold) {
-        const m = await this.modelMatch(input.question, input.options, input.context ?? null, shortlist, s);
+      // One model's match (0.9) is enough below high stakes. At high stakes it
+      // takes every model naming the same ruling, and only when the owner allows it.
+      const agreeing = RULING_CONFIDENCE <= threshold && AGREED_CONFIDENCE > threshold &&
+        this.config.retrieval.agreement_match && !!this.matcher?.agree;
+      if (!open && this.matcher && shortlist.length && (RULING_CONFIDENCE > threshold || agreeing)) {
+        const m = await this.modelMatch(input.question, input.options, input.context ?? null, shortlist, s, agreeing);
         if (m) {
           s = m.score;
           match = m.match;
@@ -410,18 +414,23 @@ export class DecisionService {
       const reason: NeedsPerson["reason"] =
         threshold === null ? "always_ask" : open ? "open_question" : s.novel ? "novel" : s.answer === null ? "no_matching_option" : "low_confidence";
       const openInfo = open ? { id: open.id, question: open.question, notes: open.notes } : undefined;
-      const escalationId = newId("esc");
+      // The same agent asking the same question again while it still waits joins
+      // that escalation: the person answers once, and the ask rate counts it once.
+      const repeatOf = await this.waitingEscalation(client, askedBy, input.question, input.options, area.name);
+      const escalationId = repeatOf ?? newId("esc");
       const receipt = this.receipt(askId, askedBy, input.question, input.options, "needs_person", null, null, s.confidence);
       await client.query(
         `INSERT INTO asks (id, kind, asked_by, task, question, options, area, paths, stakes, mode, result, confidence, threshold, escalation_id, evidence, receipt)
          VALUES ($1, 'ask', $2, $3, $4, $5, $6, $7, $8, $9, 'needs_person', $10, $11, $12, $13, $14)`,
         [askId, askedBy, input.task ?? null, input.question, JSON.stringify(input.options), area.name, input.paths, stakes, area.mode,
-          s.confidence, threshold, escalationId, JSON.stringify({ ...evidence, context: input.context ?? null }), receipt],
+          s.confidence, threshold, escalationId, JSON.stringify({ ...evidence, context: input.context ?? null, ...(repeatOf ? { repeat_of: repeatOf } : {}) }), receipt],
       );
-      await client.query(
-        `INSERT INTO escalations (id, ask_id, owner, question, options, area, split) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [escalationId, askId, area.owner, input.question, JSON.stringify(input.options), area.name, JSON.stringify({ split: s.split, unmatched: s.unmatched, reason, context: input.context ?? null, open_question: openInfo?.id ?? null, shortlist: shortlist.map((c) => c.id) })],
-      );
+      if (!repeatOf) {
+        await client.query(
+          `INSERT INTO escalations (id, ask_id, owner, question, options, area, split) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [escalationId, askId, area.owner, input.question, JSON.stringify(input.options), area.name, JSON.stringify({ split: s.split, unmatched: s.unmatched, reason, context: input.context ?? null, open_question: openInfo?.id ?? null, shortlist: shortlist.map((c) => c.id) })],
+        );
+      }
       await client.query("COMMIT");
       const who = area.owner.replace(/^human:/, "");
       return {
@@ -1246,9 +1255,9 @@ export class DecisionService {
   async stats(): Promise<Record<string, unknown>> {
     const r = await this.db.query(
       `SELECT
-         count(*) FILTER (WHERE kind = 'ask') AS asks,
+         count(*) FILTER (WHERE kind = 'ask' AND NOT evidence ? 'repeat_of') AS asks,
          count(*) FILTER (WHERE result = 'answered') AS answered,
-         count(*) FILTER (WHERE result = 'needs_person') AS to_people,
+         count(*) FILTER (WHERE result = 'needs_person' AND NOT evidence ? 'repeat_of') AS to_people,
          count(*) FILTER (WHERE kind = 'log') AS logged
        FROM asks`,
     );
@@ -1282,6 +1291,19 @@ export class DecisionService {
     } catch (e) {
       throw new HttpError(400, (e as Error).message);
     }
+  }
+
+  /** An escalation the same agent opened for the same question (and options, in the same area) that still waits on a person. */
+  private async waitingEscalation(
+    client: { query: Db["query"] }, askedBy: string, question: string, options: string[], area: string,
+  ): Promise<string | null> {
+    const r = await client.query<{ id: string; question: string }>(
+      `SELECT e.id, e.question FROM escalations e JOIN asks a ON a.id = e.ask_id
+       WHERE e.status IN ('open', 'relayed') AND a.asked_by = $1 AND e.area = $2 AND e.options = $3::jsonb
+       ORDER BY e.created_at DESC`,
+      [askedBy, area, JSON.stringify(options)],
+    );
+    return r.rows.find((e) => normalise(e.question) === normalise(question))?.id ?? null;
   }
 
   /**
@@ -1323,14 +1345,16 @@ export class DecisionService {
    * have answered differently. Then the answer is that ruling's own.
    */
   private async modelMatch(
-    question: string, options: string[], context: string | null, shortlist: Candidate[], s: Score,
+    question: string, options: string[], context: string | null, shortlist: Candidate[], s: Score, agreeing = false,
   ): Promise<{ score: Score; match: { ruling: string; reason: string; model: string } } | null> {
     let res;
     try {
-      res = await this.matcher!.match({
+      const input = {
         question, options, context,
         candidates: shortlist.map((c) => ({ id: c.id, question: c.question, answer: c.answer, why: c.why })),
-      });
+      };
+      res = agreeing ? await this.matcher!.agree!(input) : await this.matcher!.match(input);
+      if (!res) return null;
     } catch (e) {
       if (!(e instanceof ReviewError)) throw e;
       this.log(`Arbiter: couldn't match "${question}" to a ruling: ${e.message}`);
@@ -1347,7 +1371,7 @@ export class DecisionService {
     if (s.split.some((g) => normalise(g.answer) !== normalise(answer))) return null;
     return {
       score: {
-        ...s, answer, confidence: RULING_CONFIDENCE, basis: "matched", novel: false, agreement: 1, support: 1,
+        ...s, answer, confidence: agreeing ? AGREED_CONFIDENCE : RULING_CONFIDENCE, basis: "matched", novel: false, agreement: 1, support: 1,
         split: [{ answer, weight: 1, rulings: [{ id: hit.id, why: hit.why, similarity: Math.round(hit.similarity * 1000) / 1000 }] }],
       },
       match: { ruling: hit.id, reason: res.reason, model: res.model },

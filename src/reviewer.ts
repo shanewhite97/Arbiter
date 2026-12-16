@@ -146,9 +146,9 @@ export async function askClaude<T extends z.ZodType>(
       max_tokens: 16000,
       system,
       output_config: { effort: settings.effort, format: betaZodOutputFormat(schema) },
-      // If the model declines, Anthropic's recommended fallback model answers instead.
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      // If the model declines, Anthropic's recommended fallback model answers
+      // instead. Haiku has no server-side fallback, so it isn't asked for one.
+      ...(settings.model.includes("haiku") ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }),
       messages: [{ role: "user", content }],
     });
   } catch (e) {

@@ -37,6 +37,8 @@ export interface MatchResult {
 export interface Matcher {
   match(input: MatchInput): Promise<MatchResult>;
   paraphrase(ruling: { question: string; answer: string }): Promise<string[]>;
+  /** Asks every model; returns a result only when all of them name the same ruling. */
+  agree?(input: MatchInput): Promise<MatchResult | null>;
 }
 
 const MATCH_SYSTEM = `You help Arbiter, which answers AI coding agents' questions from decisions a team has already made (rulings).
@@ -96,9 +98,53 @@ export class ClaudeMatcher implements Matcher {
   }
 }
 
+/**
+ * Several models, cheapest first. A question goes to the next model only when
+ * the ones before found no ruling, so most asks cost one cheap call. A model
+ * that fails is skipped. Paraphrases come from one fixed model.
+ */
+export class CascadeMatcher implements Matcher {
+  constructor(private readonly steps: Matcher[], private readonly paraphraser: Matcher) {
+    if (!steps.length) throw new Error("CascadeMatcher needs at least one model");
+  }
+
+  async match(input: MatchInput): Promise<MatchResult> {
+    let last: MatchResult | null = null;
+    let failure: unknown = null;
+    for (const step of this.steps) {
+      try {
+        const r = await step.match(input);
+        if (r.ruling_id) return r;
+        last = r;
+      } catch (e) {
+        failure = e;
+      }
+    }
+    if (last) return last;
+    throw failure;
+  }
+
+  async agree(input: MatchInput): Promise<MatchResult | null> {
+    const results = await Promise.all(this.steps.map((s) => s.match(input)));
+    const first = results[0]!;
+    if (!first.ruling_id || results.some((r) => r.ruling_id !== first.ruling_id)) return null;
+    const options = results.map((r) => r.option ?? null);
+    if (options.some((o) => o !== options[0])) return null;
+    return { ...first, model: results.map((r) => r.model).join(" + ") };
+  }
+
+  paraphrase(ruling: { question: string; answer: string }): Promise<string[]> {
+    return this.paraphraser.paraphrase(ruling);
+  }
+}
+
 export function matcherFromConfig(config: Config): Matcher | null {
   const m = config.review.model;
   if (!m.enabled || !config.retrieval.model_match) return null;
   if (!process.env.ANTHROPIC_API_KEY && !existsSync(m.key_file)) return null;
-  return new ClaudeMatcher(m);
+  const models = config.retrieval.match_models;
+  if (!models.length) return new ClaudeMatcher(m);
+  const client = new Anthropic({ apiKey: readKey(m.key_file) });
+  const paraphraser = new ClaudeMatcher(m, client);
+  return new CascadeMatcher(models.map((model) => (model === m.model ? paraphraser : new ClaudeMatcher({ ...m, model }, client))), paraphraser);
 }
