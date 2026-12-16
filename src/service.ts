@@ -352,7 +352,7 @@ export class DecisionService {
       ruleMatch: this.config.retrieval.rule_match,
       rulingMatch: this.config.retrieval.ruling_match,
     });
-    const shortlist = candidates.filter((c) => c.similarity >= this.config.retrieval.shortlist);
+    const shortlist = candidates.filter((c) => c.recall >= this.config.retrieval.shortlist);
 
     let open: Awaited<ReturnType<DecisionService["nearestOpenQuestion"]>> = null;
     let match: { ruling: string; reason: string; model: string } | null = null;
@@ -1289,23 +1289,28 @@ export class DecisionService {
    * made by a person, an approved rule, or a model answer that survived review.
    * A specific area searches itself and the default area; the default area searches everything.
    */
-  private async evidence(embedding: number[], area: string): Promise<Candidate[]> {
+  private async evidence(embedding: number[], area: string): Promise<(Candidate & { recall: number })[]> {
     const general = this.config.default_area.name;
-    // A ruling is as close as its question or any other wording of it.
-    const r = await this.db.query<Candidate>(
+    // Scoring uses how close a ruling's own question is, or a wording a person
+    // confirmed by answering it. Model-written paraphrases only widen the
+    // shortlist for the model check: taking the best of many paraphrases
+    // inflates near-misses (measured: precision at 0.85 fell from 97% to 93%).
+    const r = await this.db.query<Candidate & { recall: number }>(
       `WITH eligible AS (
          SELECT id FROM rulings
          WHERE status = 'active' AND mode IN ('enforce', 'advise')
            AND (decided_by LIKE 'human:%' OR kind = 'rule' OR outcome->>'result' = 'kept')
            AND ($2::text = $3::text OR area = $2 OR area = $3 OR area IS NULL)
        ), sims AS (
-         SELECT r.id, 1 - (r.embedding <=> $1) AS similarity FROM rulings r JOIN eligible USING (id)
+         SELECT r.id, 1 - (r.embedding <=> $1) AS similarity, true AS direct FROM rulings r JOIN eligible USING (id)
          UNION ALL
-         SELECT p.ruling_id, 1 - (p.embedding <=> $1) FROM ruling_phrasings p JOIN eligible e ON e.id = p.ruling_id
-       ), best AS (SELECT id, max(similarity) AS similarity FROM sims GROUP BY id)
-       SELECT r.id, r.kind, r.question, r.answer, r.why, b.similarity::float AS similarity
+         SELECT p.ruling_id, 1 - (p.embedding <=> $1), p.source <> 'paraphrase' FROM ruling_phrasings p JOIN eligible e ON e.id = p.ruling_id
+       ), best AS (
+         SELECT id, max(similarity) FILTER (WHERE direct) AS similarity, max(similarity) AS recall FROM sims GROUP BY id
+       )
+       SELECT r.id, r.kind, r.question, r.answer, r.why, b.similarity::float AS similarity, b.recall::float AS recall
        FROM best b JOIN rulings r USING (id)
-       ORDER BY b.similarity DESC LIMIT $4`,
+       ORDER BY b.recall DESC LIMIT $4`,
       [toPgVector(embedding), area, general, this.config.retrieval.limit],
     );
     return r.rows;

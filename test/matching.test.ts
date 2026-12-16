@@ -95,13 +95,28 @@ describe("matching a reworded question to a ruling", () => {
 });
 
 describe("other wordings of a ruling", () => {
-  it("finds a ruling by a paraphrase the background job wrote, without the model", async () => {
+  it("uses a model-written paraphrase to shortlist a ruling, never to answer from it alone", async () => {
     const r = await ruleDefault();
     matcher.wordings = [NEW_SAVE_Q, "  ", DEFAULT_Q];
     expect(await service.paraphrasePending(10)).toEqual({ rulings: 1, phrasings: 1 });
     expect(await service.paraphrasePending(10)).toEqual({ rulings: 0, phrasings: 0 });
+    // Shortlist from the paraphrase only, then the model check decides.
+    const strict = new DecisionService(db, parseConfig({ ...testConfig, retrieval: { shortlist: 0.95 } }), new HashEmbedder(), Ed25519Signer.generate(), matcher);
+    expect((await strict.ask({ question: NEW_SAVE_Q, area: "general" }, AGENT)).status).toBe("needs_person");
+    expect(matcher.calls[0]!.candidates.map((c) => c.id)).toEqual([r.id]);
+    matcher.next = r.id;
+    const a = (await strict.ask({ question: NEW_SAVE_Q, area: "general" }, AGENT)) as Answered;
+    expect(a).toMatchObject({ status: "answered", basis: "matched", precedents: [r.id] });
+  });
+
+  it("answers from a wording a person confirmed, without the model", async () => {
+    const r = await ruleDefault();
+    const q = (await service.ask({ question: NEW_SAVE_Q, area: "general" }, AGENT)) as NeedsPerson;
+    await service.answer({ escalation_id: q.escalation_id, answer: "Normal", why: "Same as the default." }, "human:S");
+    await service.retract((await service.getRuling((await db.query(`SELECT from_id FROM links WHERE rel = 'restates'`)).rows[0].from_id))!.id, "Keep one ruling", "human:S");
+    matcher.calls = [];
     const a = (await service.ask({ question: NEW_SAVE_Q, area: "general" }, AGENT)) as Answered;
-    expect(a).toMatchObject({ status: "answered", answer: "Normal", basis: "ruling", precedents: [r.id] });
+    expect(a).toMatchObject({ status: "answered", basis: "ruling", precedents: [r.id] });
     expect(matcher.calls).toHaveLength(0);
   });
 
