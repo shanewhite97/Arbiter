@@ -11,11 +11,12 @@ import { TEST_DATABASE_URL, testConfig } from "./helpers.js";
 class FakeMatcher implements Matcher {
   calls: MatchInput[] = [];
   next: string | null | Error = null;
+  option: string | null = null;
   wordings: string[] = [];
   async match(input: MatchInput): Promise<MatchResult> {
     this.calls.push(input);
     if (this.next instanceof Error) throw this.next;
-    return { ruling_id: this.next, reason: "Same question.", model: "fake" };
+    return { ruling_id: this.next, option: this.option, reason: "Same question.", model: "fake" };
   }
   async paraphrase(): Promise<string[]> {
     return this.wordings;
@@ -68,6 +69,16 @@ describe("matching a reworded question to a ruling", () => {
     matcher.next = r.id;
     const a = await service.ask({ question: NEW_SAVE_Q, options: ["Easy", "Hard"], area: "general" }, AGENT);
     expect(a.status).toBe("needs_person");
+  });
+
+  it("maps a ruling answered in a sentence onto the option it amounts to", async () => {
+    const r = await service.addRuling({ question: DEFAULT_Q, answer: "Normal is the default difficulty.", why: "Normal is the game as designed.", area: "general" }, "human:S");
+    matcher.next = r.id;
+    matcher.option = "Normal";
+    const a = (await service.ask({ question: NEW_SAVE_Q, options: ["Easy", "Normal", "Hard"], area: "general" }, AGENT)) as Answered;
+    expect(a).toMatchObject({ status: "answered", answer: "Normal", basis: "matched", precedents: [r.id] });
+    matcher.option = "Nightmare";
+    expect((await service.ask({ question: NEW_SAVE_Q, options: ["Easy", "Normal", "Hard"], area: "general" }, AGENT)).status).toBe("needs_person");
   });
 
   it("never matches at high stakes, where one ruling isn't enough", async () => {

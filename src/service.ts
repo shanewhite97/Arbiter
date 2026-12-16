@@ -1338,7 +1338,11 @@ export class DecisionService {
     }
     const hit = res.ruling_id ? shortlist.find((c) => c.id === res.ruling_id) : undefined;
     if (!hit) return null;
-    const answer = matchOption(hit.answer, options);
+    // A ruling often answers in a sentence ("Normal is the default difficulty.")
+    // where the agent offered short options ("Normal"). The model says which
+    // option it amounts to; it must be one of the options, word for word.
+    const answer = matchOption(hit.answer, options)
+      ?? (options.length && res.option ? options.find((o) => normalise(o) === normalise(res.option!)) ?? null : null);
     if (answer === null) return null;
     if (s.split.some((g) => normalise(g.answer) !== normalise(answer))) return null;
     return {
