@@ -118,6 +118,13 @@ export function score(candidates: Candidate[], options: string[], p: ScoreParams
     }
   }
 
+  // A ruling that asks (nearly) the same thing disagreed with other close
+  // rulings, or its answer is not one of the options. Votes from look-alikes
+  // must never outvote it: no answer here, so the model check or a person decides.
+  if (p.rulingMatch !== undefined && near.some((c) => c.kind === "precedent" && c.similarity >= p.rulingMatch!)) {
+    return { ...base, answer: null, confidence: 0, basis: "none", novel: false, agreement: null, support: null };
+  }
+
   const top = split[0];
   if (!top) {
     // Close rulings exist, but none answered with one of the offered options.
