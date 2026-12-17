@@ -50,6 +50,12 @@ export const RULE_CONFIDENCE = 0.97;
  * not for high (0.95), where a person is still asked.
  */
 export const RULING_CONFIDENCE = 0.9;
+/**
+ * Every model in the model check named the same ruling, independently. As
+ * strong as an approved rule: enough for high stakes (0.95). Used only when
+ * retrieval.agreement_match is on.
+ */
+export const AGREED_CONFIDENCE = 0.97;
 const SUPPORT_RATE = 2;
 
 export function normalise(s: string): string {

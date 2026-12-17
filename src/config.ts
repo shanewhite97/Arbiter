@@ -54,6 +54,16 @@ const configSchema = z.object({
       // review model, which says whether one settles the question (needs review.model).
       shortlist: z.number().min(0).max(1).default(0.4),
       model_match: z.boolean().default(true),
+      // Models for the model check, cheapest first. Each is asked only when the
+      // ones before it found no ruling. Empty: review.model's model alone.
+      // Benchmark (201 asks): Sonnet then Opus answered 95% with none wrong, at
+      // about $4.40 per 1,000 asks; Opus alone 92%; Haiku alone 90% with 2% wrong.
+      match_models: z.array(z.string()).default(["claude-sonnet-5-5", "claude-opus-5-5"]),
+      // High stakes need more confidence than one model's match gives (0.9).
+      // When on, every model in match_models is asked, and if all name the same
+      // ruling it counts as 0.97, enough for high stakes (0.95). Off by default:
+      // whether a model may answer high-stakes questions is the owner's call.
+      agreement_match: z.boolean().default(false),
     })
     .prefault({}),
   enforcement: z

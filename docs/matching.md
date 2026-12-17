@@ -9,7 +9,13 @@ When an agent asks a question, Arbiter looks for rulings that already answer it.
 3. **Several rulings agreeing.** Rulings at 0.7 (`near`) or more vote, weighted by how close they are. Agreement raises confidence; any disagreement lowers it sharply.
 4. **The model check.** If that doesn't clear the bar, and the review model is on, the rulings at 0.4 (`shortlist`) or more go to the model, which says which one, if any, settles the question. Arbiter checks the claim: it must be a ruling it sent, its answer must be one of the question's options, and no close ruling may disagree. The answer is then that ruling's own answer, with confidence 0.9, citing the ruling. The model never writes an answer.
 
-Nothing is matched to a question someone recorded as deliberately open. At high stakes, one ruling is never enough, so the model isn't asked.
+The model check runs on `retrieval.match_models`, cheapest first: Claude Sonnet 5.5, then Claude Opus 5.5 only when Sonnet finds no ruling. On the 201-question benchmark (in the project's matching research), that answered 95% of answerable questions with none wrong, at about $4.40 per 1,000 asks. Opus alone answered 92% at $5.50, Sonnet alone 90% at $2.70, and Haiku alone 90% but with 3 wrong. An empty list uses `review.model`'s model alone.
+
+Nothing is matched to a question someone recorded as deliberately open. At high stakes, one model's match (0.9) is not enough, so by default the model isn't asked. With `retrieval.agreement_match: true`, every model in `match_models` is asked, and if all name the same ruling it counts as 0.97, enough for high stakes. On the benchmark, Sonnet and Opus agreeing answered 86% with none wrong. Critical stakes always go to a person.
+
+## Asking again while waiting
+
+When the same agent asks the same question (same wording apart from case and punctuation, same options, same area) while an escalation for it still waits on a person, the ask joins that escalation instead of opening another. The person answers once, every waiting ask gets the answer, and the ask rate counts the question once.
 
 Every answer Arbiter gives on its own can be spot-checked (`arbiter spot-check` or the console). Overturns count against the overturn-rate kill criterion, so a matcher that's too eager shows up in `arbiter stats`.
 
@@ -31,4 +37,6 @@ retrieval:
   ruling_match: 0.85
   shortlist: 0.4
   model_match: true   # needs review.model enabled
+  match_models: [claude-sonnet-5-5, claude-opus-5-5]   # cheapest first; [] = review.model alone
+  agreement_match: false   # true lets high stakes be answered when all match_models agree
 ```

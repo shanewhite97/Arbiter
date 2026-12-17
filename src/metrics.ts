@@ -52,10 +52,11 @@ export async function metrics(db: Db): Promise<Metrics> {
     (await db.query<{ status: string; n: number }>(`SELECT status, count(*)::int AS n FROM rulings GROUP BY status`)).rows.map((r) => [r.status, r.n]),
   );
 
-  // Asks that settled doc updates aren't questions an agent had: leave them out of the ask rate.
+  // Asks that settled doc updates aren't questions an agent had, and a repeat of
+  // a question still waiting on a person joins its escalation: leave both out of the ask rate.
   const askRows = (await db.query<{ area: string; result: string }>(
     `SELECT coalesce(area, '?') AS area, result FROM asks
-     WHERE kind = 'ask' AND NOT evidence ? 'doc_update' ORDER BY created_at`,
+     WHERE kind = 'ask' AND NOT evidence ? 'doc_update' AND NOT evidence ? 'repeat_of' ORDER BY created_at`,
   )).rows;
   const logged = Number((await db.query<{ n: string }>(`SELECT count(*) AS n FROM asks WHERE kind = 'log'`)).rows[0]!.n);
   const toPeople = askRows.filter((a) => a.result === "needs_person").length;

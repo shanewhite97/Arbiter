@@ -23,6 +23,12 @@ retrieval:
   ruling_match: 0.85 # similarity at which one person's ruling settles a question on its own
   shortlist: 0.4   # below the bar, rulings this close go to the review model to check for a match
   model_match: true # use the review model (review.model) to match reworded questions to rulings
+  # Models for that check, cheapest first; the next is asked only when the ones before found no ruling.
+  # [] uses review.model's model alone. Uses review.model's key.
+  match_models: [claude-sonnet-5-5, claude-opus-5-5]
+  # High stakes (0.95) need more than one model's match (0.9). When true, every model above is asked,
+  # and if all name the same ruling it answers at 0.97. Off by default: it lets models answer high-stakes questions.
+  agreement_match: false
 
 # Questions that match no area land here.
 default_area:
