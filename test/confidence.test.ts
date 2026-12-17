@@ -55,6 +55,32 @@ describe("score", () => {
   });
 });
 
+describe("score with ruling_match", () => {
+  const pr = { ...p, rulingMatch: 0.85 };
+
+  it("answers from a ruling that asks the same thing", () => {
+    const s = score([c("D-1", "a", 0.97), c("D-2", "a", 0.8)], ["a", "b"], pr);
+    expect(s).toMatchObject({ basis: "ruling", answer: "a" });
+  });
+
+  it("never lets look-alikes outvote a ruling that asks the same thing", () => {
+    // Several close look-alikes say "b"; the near-exact ruling says "a".
+    const s = score([c("D-1", "a", 0.97), c("D-2", "b", 0.96), c("D-3", "b", 0.95), c("D-4", "b", 0.95)], ["a", "b"], pr);
+    expect(s).toMatchObject({ answer: null, confidence: 0, basis: "none", novel: false });
+    expect(s.split.map((g) => g.answer)).toEqual(["b", "a"]);
+  });
+
+  it("gives no answer when the near-exact ruling's answer is not an option", () => {
+    const s = score([c("D-1", "c", 0.97), c("D-2", "a", 0.8)], ["a", "b"], pr);
+    expect(s).toMatchObject({ answer: null, basis: "none" });
+  });
+
+  it("still votes among precedents when none asks the same thing", () => {
+    const s = score([c("D-1", "a", 0.84), c("D-2", "a", 0.84)], ["a", "b"], pr);
+    expect(s).toMatchObject({ basis: "precedents", answer: "a" });
+  });
+});
+
 describe("matchOption", () => {
   it("matches ignoring case and punctuation", () => {
     expect(matchOption("Pixel-8", ["pixel 8", "sans"])).toBe("pixel 8");
